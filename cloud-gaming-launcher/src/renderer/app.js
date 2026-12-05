@@ -1,0 +1,572 @@
+'use strict';
+
+/* global window, document, confirm */
+
+const api = window.cloudGaming;
+
+let currentConfig = {};
+let cloudCatalog = [];
+let sessionState = { phase: 'idle' };
+
+function showToast(msg, type = 'info') {
+  const container = document.getElementById('toastContainer');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 5500);
+}
+
+function formatDuration(totalSec) {
+  const s = Math.max(0, Number(totalSec) || 0);
+  const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function switchTab(tabId) {
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabId);
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${tabId}`);
+  });
+}
+
+function setPill(id, text, level) {
+  const el = document.getElementById(id);
+  el.textContent = text;
+  el.className = `pill ${level || ''}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/* =========================================================================
+   1. CONFIGURACOES
+   ========================================================================= */
+const TEXT_CFG_KEYS = [
+  'VAST_API_KEY',
+  'TAILSCALE_AUTH_KEY',
+  'DOCKER_IMAGE',
+  'RCLONE_REMOTE',
+  'MAX_DPH_USD',
+  'STREAM_RESOLUTION',
+  'STREAM_FPS',
+  'STREAM_BITRATE_KBPS',
+  'IDLE_TIMEOUT_MINUTES',
+  'USD_TO_BRL',
+  'STEAM_INSTALL_PATH',
+];
+
+const BOOL_CFG_KEYS = [
+  'STREAM_FULLSCREEN',
+  'BIG_PICTURE_MODE',
+  'REQUIRE_KVM_MODE',
+];
+
+async function loadSettingsIntoForm() {
+  currentConfig = await api.getConfig();
+  for (const key of TEXT_CFG_KEYS) {
+    const el = document.getElementById(`cfg_${key}`);
+    if (el) el.value = currentConfig[key] ?? '';
+  }
+  for (const key of BOOL_CFG_KEYS) {
+    const el = document.getElementById(`cfg_${key}`);
+    if (el) el.checked = String(currentConfig[key] || 'false').toLowerCase() === 'true';
+  }
+
+  document.getElementById('quickKvmToggle').checked =
+    String(currentConfig.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
+
+  const maxDph = Number(currentConfig.MAX_DPH_USD || 0.10).toFixed(2).replace('.', ',');
+  document.getElementById('budgetPill').textContent = `Teto: US$ ${maxDph}/h`;
+}
+
+/* =========================================================================
+   2. DIAGNOSTICO & INSTANCIAS ORFAS
+   ========================================================================= */
+async function refreshDiagnostics() {
+  try {
+    const diag = await api.runDiagnostics();
+
+    // Topbar pills
+    if (diag.vastAccount && typeof diag.vastAccount.credit === 'number') {
+      const credit = diag.vastAccount.credit;
+      setPill('pillVastBalance', `Saldo Vast.ai: US$ ${credit.toFixed(2)}`, credit > 0.25 ? 'ok' : 'warn');
+    } else if (diag.vastAccount?.error) {
+      setPill('pillVastBalance', 'Vast.ai: chave inválida', 'bad');
+    } else {
+      setPill('pillVastBalance', 'Vast.ai: sem chave', 'warn');
+    }
+
+    if (diag.tailscaleRunning) {
+      setPill('pillTailscale', `Tailscale: ${diag.tailscaleSelfIp || 'ativo'}`, 'ok');
+    } else {
+      setPill('pillTailscale', 'Tailscale: desconectado', 'bad');
+    }
+
+    setPill(
+      'pillZeroPin',
+      diag.cloudAuth?.sunshinePaired ? 'Zero-PIN: ativo' : 'Zero-PIN: pendente',
+      diag.cloudAuth?.sunshinePaired ? 'ok' : 'warn'
+    );
+
+    setPill(
+      'pillZeroLogin',
+      diag.cloudAuth?.steamLogged ? 'Steam: Zero-Login ativo' : 'Steam: login pendente',
+      diag.cloudAuth?.steamLogged ? 'ok' : 'warn'
+    );
+
+    // Verificar instancias orfas na Vast.ai (que nao pertencem a sessao ativa atual)
+    const orphans = (diag.activeVastInstances || []).filter(
+      (inst) => Number(inst.id) !== Number(sessionState.instanceId || -1)
+    );
+    const orphanBanner = document.getElementById('orphanBanner');
+    if (orphans.length > 0) {
+      orphanBanner.classList.remove('hidden');
+      document.getElementById('orphanDetails').textContent = orphans
+        .map((o) => `#${o.id} (${o.gpu_name || 'GPU'} - US$ ${Number(o.dph_total || 0).toFixed(3)}/h [${o.actual_status}])`)
+        .join(' | ');
+
+      const actionsEl = document.getElementById('orphanActions');
+      actionsEl.innerHTML = '';
+      for (const o of orphans) {
+        const btn = document.createElement('button');
+        btn.className = 'btn btn-danger btn-sm';
+        btn.textContent = `Destruir #${o.id} Agora`;
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            await api.destroyOrphanInstance(o.id);
+            showToast(`Instância #${o.id} destruída com sucesso!`, 'success');
+            await refreshDiagnostics();
+          } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+          }
+        });
+        actionsEl.appendChild(btn);
+      }
+    } else {
+      orphanBanner.classList.add('hidden');
+    }
+
+    // Checklist da aba Diagnostico
+    const items = [
+      {
+        title: 'Tailscale (Rede Mesh P2P)',
+        ok: diag.tailscaleRunning,
+        detail: diag.tailscaleRunning
+          ? `Conectado (${diag.tailscaleSelfIp})`
+          : (diag.executables.tailscaleBin ? 'Instalado, porém desconectado. Abra o Tailscale.' : 'Não encontrado'),
+      },
+      {
+        title: 'rclone (Google Drive 5 TB)',
+        ok: Boolean(diag.executables.rcloneBin && diag.rcloneConfPath),
+        warn: Boolean(diag.executables.rcloneBin && !diag.rcloneConfPath),
+        detail: !diag.executables.rcloneBin
+          ? 'Pendente: winget install Rclone.Rclone'
+          : (diag.rcloneConfPath ? `Config: ${diag.rcloneConfPath}` : 'Falta executar: rclone config'),
+      },
+      {
+        title: 'Moonlight Client (Streaming)',
+        ok: Boolean(diag.executables.moonlightBin),
+        detail: diag.executables.moonlightBin || 'Pendente: winget install MoonlightGameStreamingProject.Moonlight',
+      },
+      {
+        title: 'Compactador tar + zstd Nativo',
+        ok: Boolean(diag.executables.tarBin),
+        detail: diag.executables.tarBin || 'tar.exe não encontrado',
+      },
+      {
+        title: 'Túnel OpenSSH + Chave Ed25519',
+        ok: diag.sshReady,
+        detail: diag.sshReady ? 'Par de chaves automático pronto' : 'ssh.exe / ssh-keygen.exe indisponível',
+      },
+      {
+        title: 'Credenciais (.env)',
+        ok: diag.keysConfigured.vastApiKey && diag.keysConfigured.tailscaleAuthKey && diag.keysConfigured.dockerImageConfigured,
+        detail: `VastKey: ${diag.keysConfigured.vastApiKey ? 'OK' : 'Falta'} | TailscaleKey: ${diag.keysConfigured.tailscaleAuthKey ? 'OK' : 'Falta'} | Imagem GHCR: ${diag.keysConfigured.dockerImageConfigured ? 'OK' : 'Padrão'}`,
+      },
+      {
+        title: 'Certificado Zero-PIN (Sunshine)',
+        ok: diag.cloudAuth?.sunshinePaired,
+        warn: !diag.cloudAuth?.sunshinePaired,
+        detail: diag.cloudAuth?.sunshinePaired
+          ? 'sunshine_state.json presente no Google Drive'
+          : 'Execute o Pareamento Inicial abaixo uma única vez',
+      },
+      {
+        title: 'Sessão Zero-Login (Steam)',
+        ok: diag.cloudAuth?.steamLogged,
+        warn: !diag.cloudAuth?.steamLogged,
+        detail: diag.cloudAuth?.steamLogged
+          ? 'steam_auth.tar.zst presente no Google Drive'
+          : 'Será salvo junto no Pareamento Inicial',
+      },
+    ];
+
+    const grid = document.getElementById('diagChecklist');
+    grid.innerHTML = items
+      .map((it) => {
+        const cls = it.ok ? 'ok' : (it.warn ? 'warn' : 'bad');
+        const icon = it.ok ? '✅' : (it.warn ? '⚠️' : '❌');
+        return `
+          <div class="diag-item ${cls}">
+            <strong>${icon} ${escapeHtml(it.title)}</strong>
+            <small>${escapeHtml(it.detail)}</small>
+          </div>
+        `;
+      })
+      .join('');
+  } catch (err) {
+    showToast(`Erro no diagnóstico: ${err.message}`, 'error');
+  }
+}
+
+/* =========================================================================
+   3. CATALOGO NA NUVEM (ETAPA 1 & 2)
+   ========================================================================= */
+async function refreshCloudCatalog() {
+  const grid = document.getElementById('catalogGrid');
+  const empty = document.getElementById('catalogEmpty');
+
+  try {
+    cloudCatalog = await api.listCloudCatalog();
+  } catch (err) {
+    cloudCatalog = [];
+    // Nao exibe erro intrusivo na primeira abertura se o rclone ainda nao estiver instalado
+    console.warn('Catalogo indisponivel:', err.message);
+  }
+
+  if (!cloudCatalog || cloudCatalog.length === 0) {
+    grid.innerHTML = '';
+    empty.classList.remove('hidden');
+    return;
+  }
+
+  empty.classList.add('hidden');
+  const busy = !['idle', 'error'].includes(sessionState.phase);
+
+  grid.innerHTML = cloudCatalog
+    .map((game) => {
+      const sizeGb = Number(game.size_gb || 0).toFixed(1);
+      const diskReq = Math.max(30, Math.ceil(Number(game.size_gb || 0) * 1.4 + 25));
+      return `
+        <article class="game-card">
+          <div class="game-cover-wrap">
+            <img src="${escapeHtml(game.cover_url || '')}" alt="${escapeHtml(game.name)}" loading="lazy"
+                 onerror="this.style.opacity='0.15'" />
+            <span class="game-size-badge">${sizeGb} GB</span>
+          </div>
+          <div class="game-body">
+            <div>
+              <div class="game-title">${escapeHtml(game.name)}</div>
+              <div class="game-meta">AppID ${escapeHtml(game.appid)} • Disco VM: ${diskReq} GB</div>
+            </div>
+            <button class="btn btn-primary btn-play" data-appid="${escapeHtml(game.appid)}" ${busy ? 'disabled' : ''}>
+              ▶ Conectar (1 Clique)
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  grid.querySelectorAll('.btn-play').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const game = cloudCatalog.find((g) => String(g.appid) === String(btn.dataset.appid));
+      if (!game) return;
+      const overrideKvm = document.getElementById('quickKvmToggle').checked;
+      try {
+        await api.startSession({ game, setupMode: false, overrideKvm });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+/* =========================================================================
+   4. EMPACOTADOR DE JOGOS LOCAIS STEAM (SECAO 4)
+   ========================================================================= */
+async function refreshLocalSteamGames() {
+  const listEl = document.getElementById('localSteamList');
+  try {
+    const games = await api.listLocalSteamGames();
+    if (!games || games.length === 0) {
+      listEl.innerHTML = `
+        <div class="card">
+          <p>Nenhum jogo instalado foi localizado automaticamente na Steam local deste computador.
+          Verifique o caminho da Steam na aba <strong>Configurações</strong> ou informe o AppID manualmente acima.</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = games
+      .map((g) => {
+        const alreadyInCloud = cloudCatalog.some((c) => String(c.appid) === String(g.appid));
+        return `
+          <div class="local-game-row">
+            <div class="local-game-info">
+              <strong>${escapeHtml(g.name)} ${alreadyInCloud ? '☁️' : ''}</strong>
+              <span>AppID: ${escapeHtml(g.appid)} • Tamanho: ${g.sizeGb} GB • Pasta: ${escapeHtml(g.gameCommonDir)}</span>
+            </div>
+            <button class="btn ${alreadyInCloud ? 'btn-secondary' : 'btn-primary'} btn-pack-game" data-appid="${escapeHtml(g.appid)}">
+              ${alreadyInCloud ? '↻ Reempacotar & Atualizar' : '📦 Empacotar & Enviar'}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.btn-pack-game').forEach((btn) => {
+      btn.addEventListener('click', () => triggerPackGame(btn.dataset.appid));
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div class="card"><p>Erro ao listar Steam local: ${escapeHtml(err.message)}</p></div>`;
+  }
+}
+
+async function triggerPackGame(appId) {
+  if (!appId) return;
+  const card = document.getElementById('packProgressCard');
+  card.classList.remove('hidden');
+  document.getElementById('packProgressTitle').textContent = `Preparando pacote do AppID ${appId}...`;
+  document.getElementById('packProgressPct').textContent = '0%';
+  document.getElementById('packProgressFill').style.width = '0%';
+
+  document.querySelectorAll('.btn-pack-game, #btnPackManual').forEach((b) => { b.disabled = true; });
+
+  try {
+    const rec = await api.packLocalGame(appId);
+    showToast(`"${rec.name}" publicado no Google Drive com sucesso!`, 'success');
+    await refreshCloudCatalog();
+    await refreshLocalSteamGames();
+  } catch (err) {
+    showToast(err.message, 'error');
+    document.getElementById('packProgressMsg').textContent = `Erro: ${err.message}`;
+  } finally {
+    document.querySelectorAll('.btn-pack-game, #btnPackManual').forEach((b) => { b.disabled = false; });
+  }
+}
+
+/* =========================================================================
+   5. ATUALIZACAO EM TEMPO REAL DO DOCK DE SESSAO
+   ========================================================================= */
+function renderSessionDock(state) {
+  sessionState = state || { phase: 'idle' };
+  const dock = document.getElementById('sessionDock');
+  const setupBar = document.getElementById('setupWizardBar');
+
+  if (sessionState.phase === 'idle' && !sessionState.instanceId) {
+    // Mantem visivel brevemente somente se houver mensagem de conclusao recente?
+    // Melhor esconder o dock pesado e exibir notificacao limpa:
+    dock.classList.add('hidden');
+    document.querySelectorAll('.btn-play').forEach((b) => { b.disabled = false; });
+    return;
+  }
+
+  dock.classList.remove('hidden');
+  document.querySelectorAll('.btn-play').forEach((b) => {
+    b.disabled = !['idle', 'error'].includes(sessionState.phase);
+  });
+
+  const phaseLabels = {
+    searching: 'BUSCANDO GPU RTX',
+    provisioning: 'ALOCANDO VAST.AI',
+    tailscale: 'CONECTANDO TAILSCALE',
+    booting: 'PREPARANDO JOGO',
+    setup_ready: 'MODO PAREAMENTO PRONTO',
+    streaming: 'EM TRANSMISSÃO (MOONLIGHT)',
+    stopping: 'ENCERRANDO & BACKUP',
+    error: 'FALHA NA SESSÃO',
+  };
+
+  document.getElementById('sessionPhaseBadge').textContent =
+    phaseLabels[sessionState.phase] || sessionState.phase.toUpperCase();
+
+  document.getElementById('sessionTitle').textContent = sessionState.setupMode
+    ? 'Pareamento Único (Zero-PIN Sunshine + Login Steam)'
+    : (sessionState.game?.name || 'Sessão Cloud Gaming');
+
+  document.getElementById('sessionMessage').textContent = sessionState.message || '';
+  document.getElementById('sessionProgressFill').style.width = `${sessionState.percent || 0}%`;
+
+  document.getElementById('metricGpu').textContent =
+    sessionState.offer?.gpu_name
+      ? `${sessionState.offer.gpu_name}${sessionState.instanceId ? ` (#${sessionState.instanceId})` : ''}`
+      : '--';
+
+  document.getElementById('metricRate').textContent = sessionState.offer?.effectiveDph
+    ? `US$ ${Number(sessionState.offer.effectiveDph).toFixed(3)}/h`
+    : 'US$ 0.000/h';
+
+  document.getElementById('metricTimer').textContent = formatDuration(sessionState.elapsedSeconds || 0);
+
+  const brl = Number(sessionState.accruedBrl || 0).toFixed(2).replace('.', ',');
+  const usd = Number(sessionState.accruedUsd || 0).toFixed(4);
+  document.getElementById('metricSpent').textContent = `R$ ${brl} (US$ ${usd})`;
+
+  document.getElementById('sessionIpTag').textContent = sessionState.tailscaleIp
+    ? `Tailscale P2P: ${sessionState.tailscaleIp} (${sessionState.tailscaleHostname})`
+    : 'Rede P2P: aguardando túnel...';
+
+  setupBar.classList.toggle('hidden', sessionState.phase !== 'setup_ready');
+
+  const isStopping = sessionState.phase === 'stopping';
+  document.getElementById('btnStopAndSave').disabled = isStopping;
+  document.getElementById('btnForceDestroy').disabled = isStopping;
+}
+
+/* =========================================================================
+   6. INICIALIZACAO E EVENTOS DA INTERFACE
+   ========================================================================= */
+document.addEventListener('DOMContentLoaded', async () => {
+  // Navegacao de abas
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  document.querySelectorAll('[data-goto-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.gotoTab));
+  });
+
+  // Toggle rapido KVM na barra lateral salva imediatamente na config
+  document.getElementById('quickKvmToggle').addEventListener('change', async (e) => {
+    const val = e.target.checked ? 'true' : 'false';
+    await api.saveConfig({ REQUIRE_KVM_MODE: val });
+    document.getElementById('cfg_REQUIRE_KVM_MODE').checked = e.target.checked;
+    showToast(
+      e.target.checked
+        ? 'Modo Controle Nativo (VM KVM) ativado.'
+        : 'Modo Contêiner Docker Rápido ativado.'
+    );
+  });
+
+  // Salvar formulario de configuracoes
+  document.getElementById('settingsForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const updates = {};
+    for (const key of TEXT_CFG_KEYS) {
+      const el = document.getElementById(`cfg_${key}`);
+      if (el) updates[key] = el.value.trim();
+    }
+    for (const key of BOOL_CFG_KEYS) {
+      const el = document.getElementById(`cfg_${key}`);
+      if (el) updates[key] = el.checked ? 'true' : 'false';
+    }
+    await api.saveConfig(updates);
+    await loadSettingsIntoForm();
+    document.getElementById('settingsSaveToast').textContent = '✓ Salvo com sucesso!';
+    setTimeout(() => { document.getElementById('settingsSaveToast').textContent = ''; }, 3000);
+    await refreshDiagnostics();
+    await refreshCloudCatalog();
+    await refreshLocalSteamGames();
+  });
+
+  // Botoes de atualizacao
+  document.getElementById('btnRefreshAll').addEventListener('click', async () => {
+    await refreshDiagnostics();
+    await refreshCloudCatalog();
+    await refreshLocalSteamGames();
+    showToast('Catálogo e status atualizados.');
+  });
+  document.getElementById('btnRunDiag').addEventListener('click', refreshDiagnostics);
+  document.getElementById('btnRescanSteam').addEventListener('click', refreshLocalSteamGames);
+
+  // Empacotamento manual por AppID
+  document.getElementById('btnPackManual').addEventListener('click', () => {
+    const appId = document.getElementById('inputManualAppId').value.trim();
+    if (!/^\d+$/.test(appId)) {
+      showToast('Informe um AppID numérico válido da Steam.', 'error');
+      return;
+    }
+    triggerPackGame(appId);
+  });
+
+  // Controles de sessao e encerramento
+  document.getElementById('btnStopAndSave').addEventListener('click', async () => {
+    try {
+      const res = await api.stopSession({ saveProgress: true });
+      if (res?.destroyed) {
+        showToast('Saves sincronizados e VM destruída na Vast.ai!', 'success');
+      }
+      await refreshDiagnostics();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btnForceDestroy').addEventListener('click', async () => {
+    if (!confirm('Destruir a VM imediatamente SEM salvar os saves da partida atual?')) return;
+    try {
+      await api.stopSession({ saveProgress: false });
+      showToast('VM destruída imediatamente (cobrança encerrada).', 'success');
+      await refreshDiagnostics();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Assistente Fase 2 (Pareamento Inicial Zero-PIN + Login Steam)
+  document.getElementById('btnStartSetupVm').addEventListener('click', async () => {
+    try {
+      await api.startSession({ setupMode: true });
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btnSetupAutoPair').addEventListener('click', async () => {
+    try {
+      await api.setupAutoPair();
+      showToast('Pareamento Moonlight concluído com sucesso!', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btnSetupOpenDesktop').addEventListener('click', async () => {
+    try {
+      await api.setupOpenDesktop();
+      showToast('Abrindo área de trabalho remota no Moonlight. Faça login na Steam e marque "Lembrar de mim".');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btnSetupSaveState').addEventListener('click', async () => {
+    try {
+      await api.setupSaveState();
+      showToast('Zero-PIN e sessão Steam salvos no Google Drive e VM destruída!', 'success');
+      await refreshDiagnostics();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Listeners IPC em tempo real
+  api.onSessionUpdate((state) => renderSessionDock(state));
+  api.onPackProgress((prog) => {
+    document.getElementById('packProgressCard').classList.remove('hidden');
+    document.getElementById('packProgressPct').textContent = `${prog.percent || 0}%`;
+    document.getElementById('packProgressFill').style.width = `${prog.percent || 0}%`;
+    document.getElementById('packProgressMsg').textContent = prog.message || '';
+  });
+
+  // Carregamento inicial
+  await loadSettingsIntoForm();
+  const initialSession = await api.getSessionState();
+  renderSessionDock(initialSession);
+  await refreshDiagnostics();
+  await refreshCloudCatalog();
+  await refreshLocalSteamGames();
+});

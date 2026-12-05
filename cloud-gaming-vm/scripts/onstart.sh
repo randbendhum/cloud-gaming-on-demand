@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+touch /tmp/onstart_triggered
+exec > >(tee -a /var/log/cloud-gaming-boot.log) 2>&1
+
+STATUS_FILE="/tmp/boot_status.json"
+RUNTIME_ENV="/run/cloud-gaming.env"
+RCLONE_CFG="/dev/shm/rclone.conf"
+
+write_status() {
+    local stage="$1"
+    local percent="$2"
+    local message="$3"
+    local ready="${4:-false}"
+    local err="${5:-}"
+    jq -n \
+        --arg stage "$stage" \
+        --argjson percent "$percent" \
+        --arg message "$message" \
+        --argjson ready "$ready" \
+        --arg error "$err" \
+        --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '{stage: $stage, percent: $percent, message: $message, ready: $ready, error: $error, updated_at: $ts}' \
+        > "${STATUS_FILE}.tmp" && mv "${STATUS_FILE}.tmp" "${STATUS_FILE}"
+    chmod 644 "${STATUS_FILE}"
+}
+
+fail_boot() {
+    local msg="$1"
+    echo "[ERRO FATAL] ${msg}"
+    write_status "error" 0 "${msg}" false "${msg}"
+    # Inicia watchdog mesmo em falha para evitar cobranca infinita caso esquecido
+    nohup /opt/cloud-gaming/scripts/watchdog.sh >/var/log/cloud-gaming-watchdog.log 2>&1 &
+    exit 1
+}
+
+# Importar variaveis do PID 1 caso a Vast.ai tenha invocado onstart em shell isolado
+if [ -r /proc/1/environ ]; then
+    while IFS='=' read -r -d '' k v; do
+        if [ -n "$k" ] && [ -z "${!k:-}" ]; then
+            export "$k=$v"
+        fi
+    done < /proc/1/environ
+fi
+
+# Persistir variaveis necessarias para shutdown.sh (SSH) e watchdog.sh
+{
+    printf 'export GAME_APPID=%q\n' "${GAME_APPID:-}"
+    printf 'export SETUP_MODE=%q\n' "${SETUP_MODE:-0}"
+    printf 'export BIG_PICTURE=%q\n' "${BIG_PICTURE:-0}"
+    printf 'export RCLONE_REMOTE=%q\n' "${RCLONE_REMOTE:-gdrive:cloud-gaming}"
+    printf 'export RCLONE_CFG=%q\n' "${RCLONE_CFG}"
+    printf 'export TAILSCALE_HOSTNAME=%q\n' "${TAILSCALE_HOSTNAME:-cloud-rig}"
+    printf 'export STREAM_RES=%q\n' "${STREAM_RES:-1920x1080}"
+    printf 'export STREAM_FPS=%q\n' "${STREAM_FPS:-60}"
+    printf 'export IDLE_TIMEOUT_MINUTES=%q\n' "${IDLE_TIMEOUT_MINUTES:-15}"
+    printf 'export BOOT_GRACE_MINUTES=%q\n' "${BOOT_GRACE_MINUTES:-25}"
+    printf 'export CONTAINER_ID=%q\n' "${CONTAINER_ID:-${VAST_CONTAINERLABEL#C.}}"
+    printf 'export CONTAINER_API_KEY=%q\n' "${CONTAINER_API_KEY:-}"
+    printf 'export VAST_API_KEY=%q\n' "${VAST_API_KEY:-}"
+    printf 'export SUNSHINE_USER=%q\n' "${SUNSHINE_USER:-admin}"
+    printf 'export SUNSHINE_PASS=%q\n' "${SUNSHINE_PASS:-cloudgaming123}"
+} > "${RUNTIME_ENV}"
+chmod 600 "${RUNTIME_ENV}"
+# Permite leitura pelo script launch-session-app.sh somente das vars nao sensiveis se necessario,
+# mantendo chaves protegidas apenas para root:
+# shellcheck disable=SC1090
+source "${RUNTIME_ENV}"
+
+write_status "network" 10 "Configurando SSH e conectando rede privada Tailscale..." false
+
+# 1. Configurar chaves SSH para o Launcher Windows
+mkdir -p /root/.ssh /home/gamer/.ssh /run/sshd
+chmod 700 /root/.ssh /home/gamer/.ssh
+if [ -n "${LAUNCHER_SSH_PUBKEY:-}" ]; then
+    echo "${LAUNCHER_SSH_PUBKEY}" >> /root/.ssh/authorized_keys
+    echo "${LAUNCHER_SSH_PUBKEY}" >> /home/gamer/.ssh/authorized_keys
+    sort -u /root/.ssh/authorized_keys -o /root/.ssh/authorized_keys
+    sort -u /home/gamer/.ssh/authorized_keys -o /home/gamer/.ssh/authorized_keys
+    chmod 600 /root/.ssh/authorized_keys /home/gamer/.ssh/authorized_keys
+    chown -R gamer:gamer /home/gamer/.ssh
+fi
+/usr/sbin/sshd || service ssh start || true
+
+# 2. Subir Tailscale (Kernel TUN se disponivel; fallback transparente para userspace-networking)
+if [ -z "${TAILSCALE_AUTH_KEY:-}" ]; then
+    fail_boot "TAILSCALE_AUTH_KEY ausente nas variaveis de ambiente."
+fi
+
+mkdir -p /var/lib/tailscale /var/run/tailscale
+if [ -c /dev/net/tun ]; then
+    echo "[Tailscale] /dev/net/tun detectado -> modo kernel WireGuard."
+    nohup tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
+else
+    echo "[Tailscale] Sem /dev/net/tun -> usando --tun=userspace-networking (100% compativel com Docker Vast.ai)."
+    nohup tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
+fi
+
+for _ in $(seq 1 20); do
+    [ -S /var/run/tailscale/tailscaled.sock ] && break
+    sleep 0.5
+done
+
+if ! tailscale --socket=/var/run/tailscale/tailscaled.sock up \
+    --authkey="${TAILSCALE_AUTH_KEY}" \
+    --hostname="${TAILSCALE_HOSTNAME}" \
+    --accept-routes=false \
+    --reset; then
+    fail_boot "Falha ao autenticar no Tailscale. Verifique se a Auth Key eh valida/reutilizavel."
+fi
+
+TS_IP=$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 | head -n 1 || true)
+echo "[Tailscale] Conectado com sucesso! Host=${TAILSCALE_HOSTNAME} IP=${TS_IP}"
+
+# 3. Configurar rclone em RAM (/dev/shm) para nunca gravar OAuth no disco
+write_status "auth" 25 "Restaurando certificados Zero-PIN do Sunshine e sessao da Steam..." false
+
+if [ -z "${RCLONE_CONFIG_B64:-}" ]; then
+    fail_boot "RCLONE_CONFIG_B64 ausente nas variaveis de ambiente."
+fi
+
+echo "${RCLONE_CONFIG_B64}" | base64 -d > "${RCLONE_CFG}"
+chmod 600 "${RCLONE_CFG}"
+
+# Sincronizar eventuais scripts/configs atualizados do Google Drive (permite hotfix sem rebuild Docker)
+if rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/scripts/" >/dev/null 2>&1; then
+    rclone copy --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/scripts/" /opt/cloud-gaming/scripts-override/ || true
+    if [ -d /opt/cloud-gaming/scripts-override ]; then
+        cp -f /opt/cloud-gaming/scripts-override/*.sh /opt/cloud-gaming/scripts/ 2>/dev/null || true
+        chmod +x /opt/cloud-gaming/scripts/*.sh
+    fi
+fi
+
+# Restaurar sunshine_state.json (Zero-PIN)
+mkdir -p /home/gamer/.config/sunshine
+if rclone copyto --config "${RCLONE_CFG}" \
+    "${RCLONE_REMOTE}/state/sunshine_state.json" \
+    /home/gamer/.config/sunshine/sunshine_state.json 2>/dev/null; then
+    echo "[Auth] sunshine_state.json restaurado com sucesso (Zero-PIN ativo)."
+else
+    echo "[Auth] Nenhum sunshine_state.json encontrado na nuvem (primeira execucao / pareamento necessario)."
+fi
+
+# Restaurar sessao da Steam (Zero-Login)
+if rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/steam_auth.tar.zst" 2>/dev/null | grep -q "steam_auth.tar.zst"; then
+    echo "[Auth] Restaurando sessao de login da Steam..."
+    rclone cat --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/steam_auth.tar.zst" \
+        | tar --zstd -xf - -C /home/gamer/ || echo "[Aviso] Falha parcial ao extrair steam_auth.tar.zst"
+fi
+
+chown -R gamer:gamer /home/gamer/.config /home/gamer/.local /home/gamer/.steam
+
+# 4. Iniciar Xorg Headless, Openbox, PulseAudio e Permissoes de Input
+write_status "display" 40 "Iniciando servidor grafico Xorg (NVENC/Vulkan), audio virtual e Sunshine..." false
+
+mkdir -p /var/run/dbus /run/user/1000
+chown gamer:gamer /run/user/1000
+chmod 0700 /run/user/1000
+dbus-daemon --system --fork 2>/dev/null || true
+
+# Permissoes de /dev/uinput (caso disponivel via KVM VM ou host permissivo) e GPUs /dev/dri
+modprobe uinput 2>/dev/null || true
+if [ -e /dev/uinput ]; then
+    chmod 0666 /dev/uinput || true
+    echo "[Input] /dev/uinput ativo — suporte completo a Gamepad XInput e Teclado/Mouse."
+else
+    echo "[Input] /dev/uinput indisponivel no conteiner — usando extensao X11 XTEST para Teclado/Mouse."
+fi
+chmod -R a+rw /dev/dri/* 2>/dev/null || true
+
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+nohup Xorg :0 -config /etc/X11/xorg-dummy.conf -noreset -nolisten tcp -logfile /var/log/Xorg.0.log >/dev/null 2>&1 &
+
+for _ in $(seq 1 30); do
+    if DISPLAY=:0 xdpyinfo >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+done
+
+if ! DISPLAY=:0 xdpyinfo >/dev/null 2>&1; then
+    fail_boot "Xorg nao iniciou em :0. Verifique /var/log/Xorg.0.log."
+fi
+
+DISPLAY=:0 xhost +SI:localuser:gamer >/dev/null 2>&1 || true
+
+# Ajustar resolucao solicitada se diferente de 1920x1080
+if [ "${STREAM_RES}" = "2560x1440" ]; then
+    DISPLAY=:0 xrandr -s 2560x1440 >/dev/null 2>&1 || true
+elif [ "${STREAM_RES}" = "1280x720" ]; then
+    DISPLAY=:0 xrandr -s 1280x720 >/dev/null 2>&1 || true
+fi
+
+# Iniciar PulseAudio e Window Manager Openbox como usuario gamer
+su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1 && pactl set-default-sink sink-sunshine-stereo || true"
+su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000; nohup openbox >/tmp/openbox.log 2>&1 &"
+
+# Garantir credenciais Web UI do Sunshine (usadas na API /api/pin durante pareamento inicial)
+su - gamer -c "sunshine --creds '${SUNSHINE_USER}' '${SUNSHINE_PASS}'" >/dev/null 2>&1 || true
+
+# Iniciar Sunshine
+su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup sunshine >/var/log/sunshine.log 2>&1 &"
+chmod 666 /var/log/sunshine.log 2>/dev/null || true
+
+# 5. Extrair Jogo e Saves via Streaming Pipe (ou Modo Setup Inicial)
+if [ "${SETUP_MODE}" = "1" ]; then
+    write_status "setup" 85 "Modo Pareamento Inicial ativo: abrindo Steam para login unico..." false
+    su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup steam >/tmp/steam.log 2>&1 &"
+else
+    if [ -z "${GAME_APPID:-}" ]; then
+        fail_boot "GAME_APPID nao informado (e SETUP_MODE != 1)."
+    fi
+
+    STEAMAPPS_DIR="/home/gamer/.local/share/Steam/steamapps"
+    mkdir -p "${STEAMAPPS_DIR}/common" "${STEAMAPPS_DIR}/compatdata" "${STEAMAPPS_DIR}/shadercache"
+    chown -R gamer:gamer /home/gamer/.local/share/Steam
+
+    GAME_ARCHIVE="${RCLONE_REMOTE}/games/${GAME_APPID}.tar.zst"
+    SAVES_ARCHIVE="${RCLONE_REMOTE}/saves/saves_${GAME_APPID}.tar.zst"
+
+    write_status "download_game" 55 "Baixando e extraindo pacote do jogo (${GAME_APPID}.tar.zst) via streaming NVMe..." false
+    echo "[Jogo] Iniciando streaming pipe de ${GAME_ARCHIVE} ..."
+
+    if ! rclone cat \
+        --config "${RCLONE_CFG}" \
+        --drive-chunk-size 128M \
+        --buffer-size 128M \
+        "${GAME_ARCHIVE}" \
+        | su - gamer -c "tar --zstd -xf - -C '${STEAMAPPS_DIR}'"; then
+        fail_boot "Falha ao baixar/extrair ${GAME_ARCHIVE} do Google Drive."
+    fi
+
+    write_status "download_saves" 82 "Restaurando saves e shaders compilados da nuvem..." false
+    if rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/saves/" 2>/dev/null | grep -qx "saves_${GAME_APPID}.tar.zst"; then
+        echo "[Saves] Restaurando ${SAVES_ARCHIVE} ..."
+        rclone cat --config "${RCLONE_CFG}" --drive-chunk-size 64M "${SAVES_ARCHIVE}" \
+            | su - gamer -c "tar --zstd -xf - -C '${STEAMAPPS_DIR}'" \
+            || echo "[Aviso] Falha nao-critica ao restaurar saves anteriores."
+    else
+        echo "[Saves] Primeira partida deste jogo na nuvem (nenhum pacote de save anterior)."
+    fi
+
+    chown -R gamer:gamer "${STEAMAPPS_DIR}"
+
+    write_status "launch_steam" 92 "Iniciando Steam e preparando execucao do jogo..." false
+    if [ "${BIG_PICTURE}" = "1" ]; then
+        su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup steam -tenfoot -applaunch '${GAME_APPID}' >/tmp/steam.log 2>&1 &"
+    else
+        su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup steam -silent -applaunch '${GAME_APPID}' >/tmp/steam.log 2>&1 &"
+    fi
+fi
+
+# Aguardar porta HTTPS 47989 do Sunshine responder antes de liberar o Moonlight no Windows
+for _ in $(seq 1 30); do
+    if curl -sk --max-time 2 https://127.0.0.1:47989 >/dev/null 2>&1 || ss -tln | grep -q ':47989 '; then
+        break
+    fi
+    sleep 1
+done
+
+# 6. Ativar Watchdog Anti-Esquecimento em segundo plano e liberar conexao
+nohup /opt/cloud-gaming/scripts/watchdog.sh >/var/log/cloud-gaming-watchdog.log 2>&1 &
+
+write_status "ready" 100 "Servidor pronto! Iniciando transmissao no Moonlight..." true
+echo "[Boot] Inicializacao concluida com sucesso!"

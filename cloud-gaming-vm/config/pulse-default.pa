@@ -1,0 +1,5 @@
+.include /etc/pulse/default.pa
+
+# Cria sink virtual dedicada para captura limpa pelo Sunshine sem placa de som fisica
+load-module module-null-sink sink_name=sink-sunshine-stereo sink_properties=device.description="Sunshine_Virtual_Stereo" rate=48000 channels=2
+set-default-sink sink-sunshine-stereo

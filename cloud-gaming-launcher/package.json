@@ -1,0 +1,28 @@
+{
+  "name": "cloud-gaming-launcher",
+  "version": "1.0.0",
+  "description": "Launcher Desktop de 1 Clique para Cloud Gaming Sob Demanda (Vast.ai + Sunshine + Moonlight + Tailscale + rclone)",
+  "main": "src/main/index.js",
+  "scripts": {
+    "start": "node scripts/start-electron.js",
+    "smoke": "node scripts/start-electron.js --smoke-test",
+    "pack": "node tools/pack-game.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "cloud-gaming",
+    "vast-ai",
+    "sunshine",
+    "moonlight",
+    "tailscale",
+    "rclone",
+    "electron"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

@@ -1,0 +1,158 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  calculateRequiredDiskGb,
+  isDriverCompatible,
+  calculateEffectiveDph,
+  filterAndRankOffers,
+} = require('../src/main/vast-api');
+
+test('calculateRequiredDiskGb aplica formula size_gb * 1.4 + 25 com piso de 30 GB', () => {
+  assert.equal(calculateRequiredDiskGb(0), 30);
+  assert.equal(calculateRequiredDiskGb(10), 39);   // 10 * 1.4 + 25 = 39
+  assert.equal(calculateRequiredDiskGb(25), 60);   // 25 * 1.4 + 25 = 60
+  assert.equal(calculateRequiredDiskGb(100), 165); // 100 * 1.4 + 25 = 165
+});
+
+test('isDriverCompatible exige >= 570 para RTX 50 e >= 535 para RTX 30/40', () => {
+  assert.equal(isDriverCompatible('RTX 5060 Ti', '565.90'), false);
+  assert.equal(isDriverCompatible('RTX 5060 Ti', '570.86.15'), true);
+  assert.equal(isDriverCompatible('RTX 5090', '575.12'), true);
+
+  assert.equal(isDriverCompatible('RTX 4070 Super', '525.10'), false);
+  assert.equal(isDriverCompatible('RTX 4070 Super', '535.183.01'), true);
+  assert.equal(isDriverCompatible('RTX 3060', '550.54'), true);
+
+  // Placas sem NVENC gamer / nao-RTX devem ser rejeitadas
+  assert.equal(isDriverCompatible('Tesla V100', '570.86'), false);
+  assert.equal(isDriverCompatible('A100 SXM4', '570.86'), false);
+});
+
+test('calculateEffectiveDph soma custo proporcional do disco NVMe ao dph_base', () => {
+  const offer = {
+    dph_base: 0.07,
+    dph_total: 0.072,
+    storage_cost: 0.15, // US$ 0.15 / GB / mes
+  };
+  // 100 GB * 0.15 / 730 = ~0.0205/h -> 0.07 + 0.0205 = 0.0905/h
+  const dph = calculateEffectiveDph(offer, 100);
+  assert.ok(dph >= 0.09 && dph <= 0.091);
+});
+
+test('filterAndRankOffers prioriza maior placa RTX dentro do teto US$ 0.10/h e descarta ofertas fora do padrao', () => {
+  const mockOffers = [
+    {
+      id: 101,
+      gpu_name: 'RTX 3060',
+      driver_version: '550.90',
+      dph_base: 0.055,
+      dph_total: 0.06,
+      storage_cost: 0.10,
+      disk_space: 120,
+      reliability2: 0.99,
+      inet_down: 1200,
+      inet_up: 500,
+      disk_bw: 2800,
+      inet_up_cost: 0.005,
+      inet_down_cost: 0.0,
+      rentable: true,
+      rented: false,
+      num_gpus: 1,
+      vms_enabled: false,
+    },
+    {
+      id: 102,
+      gpu_name: 'RTX 4070 Super',
+      driver_version: '560.35',
+      dph_base: 0.082,
+      dph_total: 0.085,
+      storage_cost: 0.10,
+      disk_space: 200,
+      reliability2: 0.985,
+      inet_down: 2000,
+      inet_up: 800,
+      disk_bw: 3500,
+      inet_up_cost: 0.008,
+      inet_down_cost: 0.0,
+      rentable: true,
+      rented: false,
+      num_gpus: 1,
+      vms_enabled: true,
+    },
+    {
+      // RTX 5060 Ti com driver antigo (< 570) -> deve ser descartada!
+      id: 103,
+      gpu_name: 'RTX 5060 Ti',
+      driver_version: '560.35',
+      dph_base: 0.065,
+      dph_total: 0.07,
+      storage_cost: 0.10,
+      disk_space: 200,
+      reliability2: 0.99,
+      inet_down: 2000,
+      inet_up: 800,
+      disk_bw: 3500,
+      inet_up_cost: 0.005,
+      inet_down_cost: 0.0,
+      rentable: true,
+      rented: false,
+      num_gpus: 1,
+    },
+    {
+      // RTX 4090 que ultrapassa US$ 0.10/h -> deve ser descartada quando maxDph = 0.10
+      id: 104,
+      gpu_name: 'RTX 4090',
+      driver_version: '570.86',
+      dph_base: 0.28,
+      dph_total: 0.29,
+      storage_cost: 0.15,
+      disk_space: 500,
+      reliability2: 0.99,
+      inet_down: 3000,
+      inet_up: 1000,
+      disk_bw: 5000,
+      inet_up_cost: 0.005,
+      inet_down_cost: 0.0,
+      rentable: true,
+      rented: false,
+      num_gpus: 1,
+    },
+    {
+      // Oportunidade RTX 4090 dentro de US$ 0.10/h -> deve ficar em 1º lugar!
+      id: 105,
+      gpu_name: 'RTX 4090',
+      driver_version: '570.86',
+      dph_base: 0.088,
+      dph_total: 0.095,
+      storage_cost: 0.10,
+      disk_space: 250,
+      reliability2: 0.98,
+      inet_down: 1800,
+      inet_up: 600,
+      disk_bw: 4200,
+      inet_up_cost: 0.009,
+      inet_down_cost: 0.0,
+      rentable: true,
+      rented: false,
+      num_gpus: 1,
+      vms_enabled: false,
+    },
+  ];
+
+  const ranked = filterAndRankOffers(mockOffers, { requiredDiskGb: 60, maxDph: 0.10 });
+  assert.deepEqual(
+    ranked.map((o) => o.id),
+    [105, 102, 101],
+    'Deve ordenar RTX 4090 (#105) -> RTX 4070 Super (#102) -> RTX 3060 (#101)'
+  );
+
+  // Com requireKvm = true, apenas #102 possui vms_enabled: true
+  const kvmRanked = filterAndRankOffers(mockOffers, {
+    requiredDiskGb: 60,
+    maxDph: 0.10,
+    requireKvm: true,
+  });
+  assert.deepEqual(kvmRanked.map((o) => o.id), [102]);
+});

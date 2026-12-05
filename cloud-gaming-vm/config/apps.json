@@ -1,0 +1,26 @@
+{
+  "env": {
+    "DISPLAY": ":0",
+    "PULSE_SERVER": "unix:/run/user/1000/pulse/native",
+    "__NV_PRIME_RENDER_OFFLOAD": "1",
+    "__GLX_VENDOR_LIBRARY_NAME": "nvidia"
+  },
+  "apps": [
+    {
+      "name": "Steam",
+      "output": "",
+      "cmd": "/opt/cloud-gaming/scripts/launch-session-app.sh",
+      "detached": [],
+      "auto-detach": "true",
+      "wait-all": "false"
+    },
+    {
+      "name": "Desktop",
+      "output": "",
+      "detached": [
+        "xterm -fa Monospace -fs 11"
+      ],
+      "auto-detach": "true"
+    }
+  ]
+}

@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https://cdn.akamai.steamstatic.com https://shared.akamai.steamstatic.com data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>Cloud Gaming Sob Demanda</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Barra Lateral -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">⚡</div>
+        <div>
+          <h1>CloudRig</h1>
+          <span>On-Demand GPU</span>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-btn active" data-tab="library">
+          <span class="nav-ico">🎮</span> Biblioteca na Nuvem
+        </button>
+        <button class="nav-btn" data-tab="packer">
+          <span class="nav-ico">📦</span> Empacotar Jogo Local
+        </button>
+        <button class="nav-btn" data-tab="diagnostics">
+          <span class="nav-ico">🛡️</span> Diagnóstico &amp; Setup
+        </button>
+        <button class="nav-btn" data-tab="settings">
+          <span class="nav-ico">⚙️</span> Configurações
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="quick-toggle">
+          <label for="quickKvmToggle">
+            <span>Modo Controle KVM</span>
+            <small>Habilita /dev/uinput nativo</small>
+          </label>
+          <input type="checkbox" id="quickKvmToggle" />
+        </div>
+        <div class="budget-pill" id="budgetPill">Teto: US$ 0,10/h</div>
+      </div>
+    </aside>
+
+    <!-- Conteudo Principal -->
+    <main class="main-area">
+      <!-- Topbar de Status -->
+      <header class="topbar">
+        <div class="status-pills">
+          <span class="pill" id="pillVastBalance">Vast.ai: --</span>
+          <span class="pill" id="pillTailscale">Tailscale: verificando...</span>
+          <span class="pill" id="pillZeroPin">Zero-PIN: --</span>
+          <span class="pill" id="pillZeroLogin">Steam Login: --</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-ghost btn-sm" id="btnRefreshAll" title="Atualizar catálogo e diagnóstico">
+            ↻ Atualizar
+          </button>
+        </div>
+      </header>
+
+      <!-- Alerta de Instancias Orfas na Vast.ai -->
+      <section class="orphan-banner hidden" id="orphanBanner">
+        <div class="orphan-info">
+          <strong>⚠️ Atenção: Instância ativa detectada na sua conta Vast.ai!</strong>
+          <span id="orphanDetails"></span>
+        </div>
+        <div id="orphanActions" class="orphan-actions"></div>
+      </section>
+
+      <!-- Dock de Sessao Ativa em Tempo Real -->
+      <section class="session-dock hidden" id="sessionDock">
+        <div class="session-header">
+          <div>
+            <span class="session-badge" id="sessionPhaseBadge">PROVISIONANDO</span>
+            <h2 id="sessionTitle">Preparando máquina virtual...</h2>
+            <p id="sessionMessage" class="session-msg">Iniciando...</p>
+          </div>
+          <div class="session-metrics">
+            <div class="metric-box">
+              <span class="metric-label">GPU Alocada</span>
+              <strong id="metricGpu">--</strong>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Tarifa Real</span>
+              <strong id="metricRate">US$ 0.000/h</strong>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Tempo Ativo</span>
+              <strong id="metricTimer">00:00:00</strong>
+            </div>
+            <div class="metric-box highlight">
+              <span class="metric-label">Gasto na Sessão</span>
+              <strong id="metricSpent">R$ 0,00 (US$ 0.00)</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="progress-track">
+          <div class="progress-fill" id="sessionProgressFill" style="width: 0%"></div>
+        </div>
+
+        <!-- Controles especificos do Modo Pareamento Inicial (Fase 2) -->
+        <div class="setup-wizard-bar hidden" id="setupWizardBar">
+          <button class="btn btn-primary" id="btnSetupAutoPair">1. Parear Moonlight Automaticamente (Zero-PIN)</button>
+          <button class="btn btn-secondary" id="btnSetupOpenDesktop">2. Abrir Desktop (Fazer Login Steam)</button>
+          <button class="btn btn-success" id="btnSetupSaveState">3. Salvar Estado no Drive &amp; Destruir VM</button>
+        </div>
+
+        <div class="session-actions">
+          <span class="tailscale-ip-tag" id="sessionIpTag">Rede P2P: aguardando...</span>
+          <div class="action-group">
+            <button class="btn btn-warning" id="btnStopAndSave">Desconectar (Salvar Saves &amp; Destruir VM)</button>
+            <button class="btn btn-danger btn-sm" id="btnForceDestroy">Destruir Sem Backup</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 1: Biblioteca na Nuvem -->
+      <section class="tab-panel active" id="tab-library">
+        <div class="panel-header">
+          <div>
+            <h2>Seus Jogos na Nuvem</h2>
+            <p>Pacotes prontos em <code>.tar.zst</code> no seu Google Drive para inicialização em 1 clique.</p>
+          </div>
+        </div>
+
+        <div id="catalogEmpty" class="empty-state hidden">
+          <div class="empty-icon">☁️</div>
+          <h3>Nenhum jogo empacotado no Google Drive ainda</h3>
+          <p>Vá até a aba <strong>Empacotar Jogo Local</strong> para comprimir um jogo da sua Steam e publicá-lo automaticamente no catálogo.</p>
+          <button class="btn btn-primary" data-goto-tab="packer">Empacotar Primeiro Jogo</button>
+        </div>
+
+        <div class="games-grid" id="catalogGrid"></div>
+      </section>
+
+      <!-- ABA 2: Empacotar Jogo Local -->
+      <section class="tab-panel" id="tab-packer">
+        <div class="panel-header">
+          <div>
+            <h2>Empacotador Local da Steam (Windows 11)</h2>
+            <p>Comprime <code>common/&lt;Jogo&gt;</code> + <code>appmanifest_&lt;AppID&gt;.acf</code> em fluxo único <code>.tar.zst</code> e envia ao Google Drive.</p>
+          </div>
+          <button class="btn btn-ghost" id="btnRescanSteam">↻ Reexaminar Steam Local</button>
+        </div>
+
+        <div class="pack-progress-card hidden" id="packProgressCard">
+          <div class="pack-progress-top">
+            <strong id="packProgressTitle">Empacotando jogo...</strong>
+            <span id="packProgressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="packProgressFill" style="width: 0%"></div>
+          </div>
+          <p id="packProgressMsg" class="muted-text"></p>
+        </div>
+
+        <div class="manual-pack-bar">
+          <input type="text" id="inputManualAppId" placeholder="Ou informe um AppID manualmente (ex: 620)" />
+          <button class="btn btn-secondary" id="btnPackManual">Empacotar AppID</button>
+        </div>
+
+        <div class="local-games-list" id="localSteamList"></div>
+      </section>
+
+      <!-- ABA 3: Diagnostico & Pareamento Inicial -->
+      <section class="tab-panel" id="tab-diagnostics">
+        <div class="panel-header">
+          <div>
+            <h2>Diagnóstico do Ambiente &amp; Pareamento Único</h2>
+            <p>Validação completa das Fases 1 e 2 antes de iniciar suas partidas com 1 clique.</p>
+          </div>
+          <button class="btn btn-ghost" id="btnRunDiag">↻ Reverificar Ambiente</button>
+        </div>
+
+        <div class="diag-grid" id="diagChecklist"></div>
+
+        <div class="card setup-card">
+          <h3>🔑 Fase 2: Pareamento Único Zero-PIN (Sunshine) + Zero-Login (Steam)</h3>
+          <p>
+            Execute este assistente <strong>apenas uma vez</strong>. Ele aluga a GPU RTX mais barata disponível sem baixar nenhum jogo,
+            pareia os certificados criptográficos do seu Moonlight automaticamente e salva sua sessão logada da Steam no seu Google Drive privado.
+          </p>
+          <ol class="steps-list">
+            <li>Clique em <strong>Subir VM de Pareamento Inicial</strong> abaixo e aguarde ~60s até ficar pronta.</li>
+            <li>No painel superior que abrirá, clique em <strong>1. Parear Moonlight Automaticamente</strong>.</li>
+            <li>Clique em <strong>2. Abrir Desktop</strong>, faça login na janela da Steam marcando <em>"Lembrar de mim"</em> e aguarde abrir a biblioteca.</li>
+            <li>Clique em <strong>3. Salvar Estado no Drive &amp; Destruir VM</strong>. Todas as próximas VMs conectarão direto sem PIN e sem QR Code!</li>
+          </ol>
+          <div class="setup-card-actions">
+            <button class="btn btn-primary" id="btnStartSetupVm">🚀 Subir VM de Pareamento Inicial</button>
+          </div>
+        </div>
+
+        <div class="card winget-card">
+          <h3>💻 Instalação Rápida de Ferramentas Faltantes (PowerShell)</h3>
+          <p>Caso o <code>rclone</code> ou o <code>Moonlight</code> apareçam pendentes acima, execute no PowerShell do Windows 11:</p>
+          <pre class="code-box">winget install Rclone.Rclone
+winget install MoonlightGameStreamingProject.Moonlight</pre>
+        </div>
+      </section>
+
+      <!-- ABA 4: Configuracoes -->
+      <section class="tab-panel" id="tab-settings">
+        <div class="panel-header">
+          <div>
+            <h2>Configurações e Chaves (.env Local)</h2>
+            <p>Armazenadas exclusivamente no arquivo local <code>.env</code> do seu Windows 11 (nunca salvas na imagem Docker).</p>
+          </div>
+        </div>
+
+        <form id="settingsForm" class="settings-form">
+          <div class="form-grid">
+            <div class="field full">
+              <label for="cfg_VAST_API_KEY">Chave de API da Vast.ai (<code>VAST_API_KEY</code>)</label>
+              <input type="password" id="cfg_VAST_API_KEY" placeholder="Cole sua API Key da Vast.ai" autocomplete="off" />
+            </div>
+
+            <div class="field full">
+              <label for="cfg_TAILSCALE_AUTH_KEY">Auth Key Efêmera &amp; Reutilizável do Tailscale (<code>TAILSCALE_AUTH_KEY</code>)</label>
+              <input type="password" id="cfg_TAILSCALE_AUTH_KEY" placeholder="tskey-auth-..." autocomplete="off" />
+            </div>
+
+            <div class="field full">
+              <label for="cfg_DOCKER_IMAGE">Imagem Base Docker no GHCR (<code>DOCKER_IMAGE</code>)</label>
+              <input type="text" id="cfg_DOCKER_IMAGE" placeholder="ghcr.io/randbendhum/cloud-gaming-vm:latest" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_RCLONE_REMOTE">Remote e Pasta no Google Drive (<code>RCLONE_REMOTE</code>)</label>
+              <input type="text" id="cfg_RCLONE_REMOTE" placeholder="gdrive:cloud-gaming" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_MAX_DPH_USD">Teto Máximo Total US$/hora (<code>MAX_DPH_USD</code>)</label>
+              <input type="number" step="0.01" min="0.03" max="2.00" id="cfg_MAX_DPH_USD" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_STREAM_RESOLUTION">Resolução de Vídeo</label>
+              <select id="cfg_STREAM_RESOLUTION">
+                <option value="1920x1080">1920x1080 (Full HD - Recomendado)</option>
+                <option value="2560x1440">2560x1440 (Quad HD 1440p)</option>
+                <option value="1280x720">1280x720 (HD - Conexões lentas)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="cfg_STREAM_FPS">Taxa de Quadros (FPS)</label>
+              <select id="cfg_STREAM_FPS">
+                <option value="60">60 FPS</option>
+                <option value="120">120 FPS</option>
+                <option value="30">30 FPS</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="cfg_STREAM_BITRATE_KBPS">Taxa de Bits do Vídeo (Kbps)</label>
+              <input type="number" step="1000" min="5000" max="80000" id="cfg_STREAM_BITRATE_KBPS" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_IDLE_TIMEOUT_MINUTES">Timeout do Watchdog Anti-Esquecimento (min)</label>
+              <input type="number" step="1" min="5" max="60" id="cfg_IDLE_TIMEOUT_MINUTES" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_USD_TO_BRL">Cotação Estimada US$ → R$ (Exibição)</label>
+              <input type="number" step="0.05" min="1" max="15" id="cfg_USD_TO_BRL" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_STEAM_INSTALL_PATH">Pasta da Steam Local (Opcional)</label>
+              <input type="text" id="cfg_STEAM_INSTALL_PATH" placeholder="Auto-detectado (C:\Program Files (x86)\Steam)" />
+            </div>
+
+            <div class="field checkbox-row">
+              <label><input type="checkbox" id="cfg_STREAM_FULLSCREEN" /> Abrir Moonlight em Tela Cheia</label>
+              <label><input type="checkbox" id="cfg_BIG_PICTURE_MODE" /> Iniciar Steam em modo Big Picture</label>
+              <label><input type="checkbox" id="cfg_REQUIRE_KVM_MODE" /> Exigir Modo VM KVM por padrão (Controle /dev/uinput)</label>
+            </div>
+          </div>
+
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary">💾 Salvar Configurações</button>
+            <span id="settingsSaveToast" class="save-toast"></span>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# Segredos e credenciais locais
+.env
+.env.*
+!.env.example
+.keys/
+*.key
+*.pub
+*.pem
+*id_ed25519*
+rclone.conf
+sunshine_state.json
+steam_auth.tar.zst
+
+# Dependências e builds
+node_modules/
+dist/
+out/
+release/
+
+# Pacotes temporários de jogos
+*.tar.zst
+*.tar.zst.tmp
+.temp-pack/
+
+# Sistema operacional e logs
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
