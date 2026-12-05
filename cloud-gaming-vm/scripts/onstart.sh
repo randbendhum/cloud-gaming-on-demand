@@ -191,7 +191,15 @@ chmod -R a+rw /dev/dri/* 2>/dev/null || true
 chmod a+rw /dev/nvidia* 2>/dev/null || true
 
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
-nohup Xorg :0 -config /etc/X11/xorg-dummy.conf -noreset -nolisten tcp -logfile /var/log/Xorg.0.log >/dev/null 2>&1 &
+
+# Garante AutoAddGPU=false no xorg-dummy.conf mesmo em imagens antigas em cache
+# (impede o Xorg de tentar abrir /dev/tty0 via udev em hosts com monitor/desktop ativo!)
+if ! grep -q '"AutoAddGPU"' /etc/X11/xorg-dummy.conf 2>/dev/null; then
+    sed -i '/Option "AutoAddDevices" "false"/a \    Option "AutoAddGPU" "false"' /etc/X11/xorg-dummy.conf 2>/dev/null || true
+fi
+
+nohup env __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+    Xorg :0 -config /etc/X11/xorg-dummy.conf -noreset -nolisten tcp -logfile /var/log/Xorg.0.log >/dev/null 2>&1 &
 
 for _ in $(seq 1 30); do
     if DISPLAY=:0 xdpyinfo >/dev/null 2>&1; then
@@ -201,7 +209,8 @@ for _ in $(seq 1 30); do
 done
 
 if ! DISPLAY=:0 xdpyinfo >/dev/null 2>&1; then
-    fail_boot "Xorg nao iniciou em :0. Verifique /var/log/Xorg.0.log."
+    XORG_ERR=$(grep -E "\(EE\)|Fatal" /var/log/Xorg.0.log 2>/dev/null | head -n 8 | tr '\n' ' ' || true)
+    fail_boot "Xorg nao iniciou em :0. Detalhes: ${XORG_ERR:-sem log}"
 fi
 
 DISPLAY=:0 xhost +SI:localuser:gamer >/dev/null 2>&1 || true
