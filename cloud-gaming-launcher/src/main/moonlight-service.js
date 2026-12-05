@@ -38,47 +38,87 @@ function checkSunshineReady(hostIp, port = 47989, timeoutMs = 3500) {
   });
 }
 
-function submitPinToSunshineApi({ hostIp, pin, username = 'admin', password = 'cloudgaming123', deviceName = 'Windows11-Launcher' }) {
+function requestSunshineApi({ hostIp, method, apiPath, username = 'admin', password = 'cloudgaming123', bodyObj = null }) {
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify({ pin: String(pin), name: deviceName });
     const auth = Buffer.from(`${username}:${password}`).toString('base64');
+    const body = bodyObj ? JSON.stringify(bodyObj) : null;
+    const headers = { Authorization: `Basic ${auth}` };
+    if (body) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(body);
+    }
 
     const req = https.request(
       {
         hostname: hostIp,
         port: 47990,
-        path: '/api/pin',
-        method: 'POST',
+        path: apiPath,
+        method,
         rejectUnauthorized: false,
         timeout: 8000,
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body),
-        },
+        headers,
       },
       (res) => {
         let data = '';
-        res.on('data', (chunk) => {
-          data += chunk.toString('utf8');
-        });
-        res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(data);
-          } else {
-            reject(new Error(`Sunshine /api/pin retornou HTTP ${res.statusCode}: ${data}`));
-          }
-        });
+        res.on('data', (c) => { data += c.toString('utf8'); });
+        res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
       }
     );
 
-    req.on('timeout', () => {
-      req.destroy(new Error('Timeout ao enviar PIN para API do Sunshine (47990).'));
-    });
+    req.on('timeout', () => req.destroy(new Error('Timeout na API HTTPS do Sunshine (47990).')));
     req.on('error', reject);
-    req.write(body);
+    if (body) req.write(body);
     req.end();
   });
+}
+
+/**
+ * Aprova o PIN de pareamento consultando GET /api/pin (Sunshine 2026+ exige pairing_id)
+ * e enviando POST /api/pin diretamente via HTTPS sobre o tunel Tailscale.
+ */
+async function submitPinToSunshineApi({
+  hostIp,
+  pin,
+  username = 'admin',
+  password = 'cloudgaming123',
+  deviceName = 'Windows11-Launcher',
+}) {
+  let pairingId = '';
+
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    const getRes = await requestSunshineApi({ hostIp, method: 'GET', apiPath: '/api/pin', username, password });
+    try {
+      const parsed = JSON.parse(getRes.body || '{}');
+      const list = parsed.pairings || [];
+      if (list.length > 0 && list[0].id) {
+        pairingId = list[0].id;
+        break;
+      }
+    } catch {
+      // aguarda requisicao pendente aparecer
+    }
+    await new Promise((r) => setTimeout(r, 900));
+  }
+
+  const payloadObj = pairingId
+    ? { pairing_id: pairingId, pin: String(pin), name: deviceName }
+    : { pin: String(pin), name: deviceName };
+
+  const postRes = await requestSunshineApi({
+    hostIp,
+    method: 'POST',
+    apiPath: '/api/pin',
+    username,
+    password,
+    bodyObj: payloadObj,
+  });
+
+  let resObj = {};
+  try { resObj = JSON.parse(postRes.body || '{}'); } catch { /* ignore */ }
+  if (postRes.statusCode >= 300 || resObj.status === false) {
+    throw new Error(`Sunshine recusou o PIN (${postRes.statusCode}): ${postRes.body}`);
+  }
+  return postRes.body;
 }
 
 /**
