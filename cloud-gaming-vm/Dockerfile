@@ -110,12 +110,14 @@ RUN SUNSHINE_URL=$(curl -fsSL https://api.github.com/repos/LizardByte/Sunshine/r
     rm -f /tmp/sunshine.deb && \
     rm -rf /var/lib/apt/lists/*
 
-# 6. Instalar cliente oficial Steam (com aceite automatico de licenca)
+# 6. Instalar cliente oficial Steam (com aceite automatico de licenca e neutralizando popup interativo steamdeps)
 RUN echo steam steam/question select "I AGREE" | debconf-set-selections && \
     echo steam steam/license note '' | debconf-set-selections && \
     curl -fsSL "https://repo.steampowered.com/steam/archive/stable/steam_latest.deb" -o /tmp/steam.deb && \
     apt-get update && \
     apt-get install -y /tmp/steam.deb && \
+    printf '#!/bin/sh\nexit 0\n' > /usr/bin/steamdeps && \
+    chmod +x /usr/bin/steamdeps && \
     rm -f /tmp/steam.deb && \
     rm -rf /var/lib/apt/lists/*
 

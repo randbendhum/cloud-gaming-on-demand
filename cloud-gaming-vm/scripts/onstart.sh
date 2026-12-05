@@ -247,6 +247,12 @@ sudo -u gamer env \
     __GLX_VENDOR_LIBRARY_NAME=nvidia \
     bash -c "nohup sunshine >/var/log/sunshine.log 2>&1 &"
 
+# Neutralizar prompt interativo de apt do /usr/bin/steamdeps em imagens cacheadas
+if [ -f /usr/bin/steamdeps ]; then
+    printf '#!/bin/sh\nexit 0\n' > /usr/bin/steamdeps
+    chmod +x /usr/bin/steamdeps
+fi
+
 # 5. Extrair Jogo e Saves via Streaming Pipe (ou Modo Setup Inicial)
 if [ "${SETUP_MODE}" = "1" ]; then
     write_status "setup" 85 "Modo Pareamento Inicial ativo: abrindo Steam para login unico..." false
