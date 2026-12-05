@@ -35,14 +35,17 @@ fail_boot() {
     exit 1
 }
 
-# Importar variaveis do PID 1 caso a Vast.ai tenha invocado onstart em shell isolado
+# Importar variaveis validas do PID 1 caso onstart rode em shell isolado
 if [ -r /proc/1/environ ]; then
     while IFS='=' read -r -d '' k v; do
-        if [ -n "$k" ] && [ -z "${!k:-}" ]; then
+        if [[ "$k" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] && [ -z "${!k:-}" ]; then
             export "$k=$v"
         fi
     done < /proc/1/environ
 fi
+
+_VAST_LBL="${VAST_CONTAINERLABEL:-}"
+RESOLVED_CONTAINER_ID="${CONTAINER_ID:-${_VAST_LBL#C.}}"
 
 # Persistir variaveis necessarias para shutdown.sh (SSH) e watchdog.sh
 {
@@ -56,7 +59,7 @@ fi
     printf 'export STREAM_FPS=%q\n' "${STREAM_FPS:-60}"
     printf 'export IDLE_TIMEOUT_MINUTES=%q\n' "${IDLE_TIMEOUT_MINUTES:-15}"
     printf 'export BOOT_GRACE_MINUTES=%q\n' "${BOOT_GRACE_MINUTES:-25}"
-    printf 'export CONTAINER_ID=%q\n' "${CONTAINER_ID:-${VAST_CONTAINERLABEL#C.}}"
+    printf 'export CONTAINER_ID=%q\n' "${RESOLVED_CONTAINER_ID}"
     printf 'export CONTAINER_API_KEY=%q\n' "${CONTAINER_API_KEY:-}"
     printf 'export VAST_API_KEY=%q\n' "${VAST_API_KEY:-}"
     printf 'export SUNSHINE_USER=%q\n' "${SUNSHINE_USER:-admin}"
@@ -89,18 +92,33 @@ if [ -z "${TAILSCALE_AUTH_KEY:-}" ]; then
 fi
 
 mkdir -p /var/lib/tailscale /var/run/tailscale
-if [ -c /dev/net/tun ]; then
-    echo "[Tailscale] /dev/net/tun detectado -> modo kernel WireGuard."
+rm -f /var/run/tailscale/tailscaled.sock
+
+# Testa se o conteiner realmente possui CAP_NET_ADMIN para criar interface TUN;
+# em conteineres Docker padrao da Vast.ai (/dev/net/tun existe mas sem CAP_NET_ADMIN), usa userspace-networking!
+if [ -c /dev/net/tun ] && ip tuntap add mode tun dev tsprobe0 2>/dev/null; then
+    ip link del tsprobe0 2>/dev/null || true
+    echo "[Tailscale] Kernel TUN + CAP_NET_ADMIN confirmados -> modo kernel WireGuard."
     nohup tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
 else
-    echo "[Tailscale] Sem /dev/net/tun -> usando --tun=userspace-networking (100% compativel com Docker Vast.ai)."
+    echo "[Tailscale] Sem CAP_NET_ADMIN para TUN -> usando --tun=userspace-networking (100% compativel com Docker Vast.ai)."
     nohup tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
 fi
 
-for _ in $(seq 1 20); do
-    [ -S /var/run/tailscale/tailscaled.sock ] && break
+for _ in $(seq 1 25); do
+    if [ -S /var/run/tailscale/tailscaled.sock ] && pgrep -x tailscaled >/dev/null 2>&1; then
+        break
+    fi
     sleep 0.5
 done
+
+# Fallback extra caso tailscaled tenha morrido por qualquer restricao de kernel
+if ! pgrep -x tailscaled >/dev/null 2>&1; then
+    echo "[Tailscale] Reiniciando tailscaled forcadamente em --tun=userspace-networking..."
+    rm -f /var/run/tailscale/tailscaled.sock
+    nohup tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
+    sleep 3
+fi
 
 if ! tailscale --socket=/var/run/tailscale/tailscaled.sock up \
     --authkey="${TAILSCALE_AUTH_KEY}" \

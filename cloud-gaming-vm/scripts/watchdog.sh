@@ -79,14 +79,18 @@ while true; do
 
             if [ -n "${API_KEY}" ] && [ -n "${INSTANCE_ID}" ]; then
                 for attempt in 1 2 3; do
-                    HTTP_CODE=$(curl -sS -o /tmp/vast_delete.out -w "%{http_code}" \
-                        -X DELETE "https://console.vast.ai/api/v0/instances/${INSTANCE_ID}/" \
-                        -H "Authorization: Bearer ${API_KEY}" \
-                        -H "Accept: application/json" || echo "000")
-                    echo "[Watchdog] Tentativa ${attempt} DELETE instancia ${INSTANCE_ID} -> HTTP ${HTTP_CODE}"
-                    if [ "${HTTP_CODE}" = "200" ] || [ "${HTTP_CODE}" = "204" ]; then
-                        exit 0
-                    fi
+                    for api_ver in v0 v1; do
+                        HTTP_CODE=$(curl -sS -o /tmp/vast_delete.out -w "%{http_code}" \
+                            -X DELETE "https://console.vast.ai/api/${api_ver}/instances/${INSTANCE_ID}/" \
+                            -H "Authorization: Bearer ${API_KEY}" \
+                            -H "Content-Type: application/json" \
+                            -H "Accept: application/json" \
+                            -d "{}" || echo "000")
+                        echo "[Watchdog] Tentativa ${attempt} (${api_ver}) DELETE instancia ${INSTANCE_ID} -> HTTP ${HTTP_CODE}"
+                        if [ "${HTTP_CODE}" = "200" ] || [ "${HTTP_CODE}" = "204" ]; then
+                            exit 0
+                        fi
+                    done
                     sleep 3
                 done
             else

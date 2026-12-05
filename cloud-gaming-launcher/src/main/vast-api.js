@@ -1,6 +1,7 @@
 'use strict';
 
-const VAST_API_BASE = 'https://console.vast.ai/api/v0';
+const VAST_API_HOST = 'https://console.vast.ai';
+const VAST_API_BASE = `${VAST_API_HOST}/api/v0`;
 
 // Ranking interno de desempenho real em jogos 1080p/1440p para placas NVIDIA RTX (NVENC obrigatorio)
 const RTX_GAMING_SCORE_RULES = [
@@ -151,7 +152,7 @@ class VastApiClient {
     this.apiKey = String(apiKey || '').trim();
   }
 
-  async _request(endpoint, { method = 'GET', body = null } = {}) {
+  async _request(endpoint, { method = 'GET', body = null, fullApiPath = false } = {}) {
     if (!this.apiKey) {
       throw new Error('VAST_API_KEY não configurada. Preencha na aba Configurações.');
     }
@@ -164,7 +165,8 @@ class VastApiClient {
       headers['Content-Type'] = 'application/json';
     }
 
-    const res = await fetch(`${VAST_API_BASE}${endpoint}`, {
+    const url = fullApiPath ? `${VAST_API_HOST}${endpoint}` : `${VAST_API_BASE}${endpoint}`;
+    const res = await fetch(url, {
       method,
       headers,
       body: body !== null ? JSON.stringify(body) : undefined,
@@ -228,16 +230,21 @@ class VastApiClient {
     });
   }
 
-  async createInstance(offerId, { image, diskGb, env = {}, onstartCmd = '', label = 'cloud-gaming-session' }) {
+  async createInstance(offerId, { image, diskGb, env = {}, args = null, onstartCmd = '', label = 'cloud-gaming-session' }) {
     const payload = {
       client_id: 'me',
       image,
       disk: diskGb,
       label,
-      runtype: 'ssh',
+      runtype: 'args',
       env,
-      onstart: onstartCmd,
     };
+    if (Array.isArray(args) && args.length > 0) {
+      payload.args = args;
+    }
+    if (onstartCmd) {
+      payload.onstart = onstartCmd;
+    }
 
     const res = await this._request(`/asks/${offerId}/`, { method: 'PUT', body: payload });
     const instanceId = res?.new_contract;
@@ -248,11 +255,17 @@ class VastApiClient {
   }
 
   async listInstances() {
-    const data = await this._request('/instances/?owner=me');
+    const data = await this._request('/api/v1/instances/', { fullApiPath: true });
     return data?.instances || [];
   }
 
   async getInstance(instanceId) {
+    try {
+      const data = await this._request(`/instances/${instanceId}/?owner=me`);
+      if (data?.instances) return data.instances;
+    } catch {
+      // Fallback para listagem paginada v1
+    }
     const instances = await this.listInstances();
     return instances.find((inst) => Number(inst.id) === Number(instanceId)) || null;
   }
@@ -261,9 +274,10 @@ class VastApiClient {
     let lastErr = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        await this._request(`/instances/${instanceId}/`, { method: 'DELETE' });
+        await this._request(`/instances/${instanceId}/`, { method: 'DELETE', body: {} });
         return true;
       } catch (err) {
+        if (/404|not found/i.test(err.message)) return true;
         lastErr = err;
         await new Promise((r) => setTimeout(r, 1500));
       }

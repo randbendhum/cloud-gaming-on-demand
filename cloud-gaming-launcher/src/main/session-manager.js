@@ -158,6 +158,7 @@ class SessionManager extends EventEmitter {
       });
 
       const envVars = {
+        AUTO_RUN_ONSTART: '0',
         GAME_APPID: setupMode ? '' : String(game.appid),
         SETUP_MODE: setupMode ? '1' : '0',
         BIG_PICTURE: String(cfg.BIG_PICTURE_MODE || 'true').toLowerCase() === 'true' ? '1' : '0',
@@ -172,13 +173,21 @@ class SessionManager extends EventEmitter {
         VAST_API_KEY: cfg.VAST_API_KEY,
       };
 
-      const onstartBootstrap = '#!/usr/bin/env bash\n/opt/cloud-gaming/scripts/onstart.sh >> /var/log/cloud-gaming-boot.log 2>&1 &\n';
+      const hotReloadBootstrap = [
+        'if [ -n "$RCLONE_CONFIG_B64" ]; then',
+        '  echo "$RCLONE_CONFIG_B64" | base64 -d > /dev/shm/rclone.conf && chmod 600 /dev/shm/rclone.conf;',
+        '  rclone copy --config /dev/shm/rclone.conf "${RCLONE_REMOTE}/scripts/" /opt/cloud-gaming/scripts/ 2>/dev/null || true;',
+        '  chmod +x /opt/cloud-gaming/scripts/*.sh;',
+        'fi;',
+        '/opt/cloud-gaming/scripts/onstart.sh >> /var/log/cloud-gaming-boot.log 2>&1 &',
+        'exec tail -f /dev/null',
+      ].join(' ');
 
       const instanceId = await vast.createInstance(bestOffer.id, {
         image: cfg.DOCKER_IMAGE,
         diskGb: requiredDiskGb,
         env: envVars,
-        onstartCmd: onstartBootstrap,
+        args: ['bash', '-c', hotReloadBootstrap],
         label: setupMode ? 'cloud-gaming-setup' : `cloud-gaming-${game.appid}`,
       });
 
