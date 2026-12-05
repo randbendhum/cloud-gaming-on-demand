@@ -181,7 +181,7 @@ function launchMoonlightStream({ hostIp, appName = 'Steam', cfg = loadConfig() }
   const bitrate = String(cfg.STREAM_BITRATE_KBPS || '20000');
   const fullscreen = String(cfg.STREAM_FULLSCREEN || 'true').toLowerCase() === 'true';
 
-  const args = ['stream', hostIp, appName];
+  const args = [];
 
   if (res === '2560x1440') {
     args.push('--1440');
@@ -193,8 +193,14 @@ function launchMoonlightStream({ hostIp, appName = 'Steam', cfg = loadConfig() }
 
   args.push('--fps', fps);
   args.push('--bitrate', bitrate);
-  args.push(fullscreen ? '--fullscreen' : '--windowed');
-  args.push('--quit-after');
+  args.push('--display-mode', fullscreen ? 'fullscreen' : 'windowed');
+  if (appName === 'Desktop') {
+    args.push('--absolute-mouse');
+    args.push('--no-quit-after');
+  } else {
+    args.push('--quit-after');
+  }
+  args.push('stream', hostIp, appName);
 
   const child = spawn(moonlightBin, args, {
     windowsHide: false,
