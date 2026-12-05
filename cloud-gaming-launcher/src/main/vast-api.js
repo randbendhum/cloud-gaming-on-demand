@@ -51,17 +51,60 @@ function parseDriverMajorVersion(driverVersion) {
   return match ? Number(match[1]) : 0;
 }
 
-function classifyRtxGpu(gpuName) {
-  const name = String(gpuName || '').trim();
-  if (!name || /\bLAPTOP\b/i.test(name)) {
-    // Permite mobile somente se nao casar desktop, mas priorizamos desktop
-  }
-  for (const rule of RTX_GAMING_SCORE_RULES) {
-    if (rule.pattern.test(name)) {
-      return { isSupported: true, score: rule.score, series: rule.series };
+// Paises onde o firewall nacional bloqueia ou degrada severamente ghcr.io (GitHub) e Google Drive (rclone)
+const BLOCKED_COUNTRIES = new Set(['CN', 'RU', 'IR', 'BY', 'KP']);
+
+const SOUTH_AMERICA_COUNTRIES = new Set(['BR', 'AR', 'CL', 'UY', 'PY', 'CO', 'PE', 'EC']);
+const NORTH_AMERICA_COUNTRIES = new Set(['US', 'CA', 'MX', 'PA', 'CR', 'PR', 'DO']);
+const EUROPE_COUNTRIES = new Set([
+  'GB', 'NL', 'DE', 'FR', 'ES', 'PT', 'IT', 'BE', 'CH', 'AT',
+  'SE', 'NO', 'FI', 'DK', 'IE', 'PL', 'CZ', 'RO', 'HU',
+]);
+const HIGH_PING_ASIA_OCEANIA = new Set([
+  'VN', 'TW', 'JP', 'KR', 'SG', 'IN', 'AU', 'NZ', 'TH', 'ID', 'MY', 'PH', 'HK', 'PK', 'KZ',
+]);
+
+function extractCountryCode(geolocation) {
+  if (!geolocation) return '';
+  const parts = String(geolocation).split(',').map((s) => s.trim()).filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (/^[A-Z]{2}$/i.test(parts[i])) {
+      return parts[i].toUpperCase();
     }
   }
-  return { isSupported: false, score: 0, series: 0 };
+  return '';
+}
+
+function isBlockedGeolocation(geolocation) {
+  const cc = extractCountryCode(geolocation);
+  return BLOCKED_COUNTRIES.has(cc);
+}
+
+/**
+ * Bonus de latencia geografica pensando em streaming em tempo real a partir do Brasil.
+ */
+function getGeoLatencyBonus(geolocation) {
+  const cc = extractCountryCode(geolocation);
+  if (!cc) return 0;
+  if (SOUTH_AMERICA_COUNTRIES.has(cc)) return 28;
+  if (NORTH_AMERICA_COUNTRIES.has(cc)) return 16;
+  if (EUROPE_COUNTRIES.has(cc)) return 4;
+  if (HIGH_PING_ASIA_OCEANIA.has(cc)) return -15;
+  return 0;
+}
+
+function classifyRtxGpu(gpuName) {
+  const name = String(gpuName || '').trim();
+  if (!name) return { isSupported: false, score: 0, series: 0 };
+  const isLaptop = /\b(laptop|mobile|max-q)\b/i.test(name);
+
+  for (const rule of RTX_GAMING_SCORE_RULES) {
+    if (rule.pattern.test(name)) {
+      const adjustedScore = isLaptop ? Math.max(35, rule.score - 8) : rule.score;
+      return { isSupported: true, score: adjustedScore, series: rule.series, isLaptop };
+    }
+  }
+  return { isSupported: false, score: 0, series: 0, isLaptop: false };
 }
 
 function isDriverCompatible(gpuName, driverVersion) {
@@ -99,14 +142,20 @@ function filterAndRankOffers(offers, options = {}) {
     minDiskBw = 1000,
     maxInetCostPerGb = 0.01,
     requireKvm = false,
+    excludedMachineIds = null,
   } = options;
 
   if (!Array.isArray(offers)) return [];
+  const excludedSet = excludedMachineIds instanceof Set
+    ? excludedMachineIds
+    : new Set(Array.isArray(excludedMachineIds) ? excludedMachineIds : []);
 
   const approved = [];
 
   for (const offer of offers) {
     if (offer.rentable === false || offer.rented === true) continue;
+    if (offer.machine_id != null && excludedSet.has(Number(offer.machine_id))) continue;
+    if (isBlockedGeolocation(offer.geolocation)) continue;
     if (Number(offer.num_gpus ?? 1) !== 1) continue;
     if (Number(offer.disk_space ?? 0) < requiredDiskGb) continue;
     if (Number(offer.reliability2 ?? offer.reliability ?? 0) < minReliability) continue;
@@ -128,16 +177,22 @@ function filterAndRankOffers(offers, options = {}) {
     const effectiveDph = calculateEffectiveDph(offer, requiredDiskGb);
     if (effectiveDph > maxDph) continue;
 
+    const latencyBonus = getGeoLatencyBonus(offer.geolocation);
+    const rankScore = gpuInfo.score + latencyBonus;
+
     approved.push({
       ...offer,
       effectiveDph,
       gamingScore: gpuInfo.score,
+      latencyBonus,
+      rankScore,
       rtxSeries: gpuInfo.series,
     });
   }
 
-  // Ordenacao: Maior GPU para jogos -> Maior download (boot mais rapido) -> Menor preco/hora
+  // Ordenacao: Melhor combinacao (GPU + Proximidade/Ping) -> Maior download -> Menor preco/hora
   approved.sort((a, b) => {
+    if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
     if (b.gamingScore !== a.gamingScore) return b.gamingScore - a.gamingScore;
     const downDiff = Number(b.inet_down || 0) - Number(a.inet_down || 0);
     if (Math.abs(downDiff) >= 250) return downDiff;
@@ -196,7 +251,7 @@ class VastApiClient {
     return this._request('/users/current/');
   }
 
-  async searchApprovedOffers({ requiredDiskGb, maxDph = 0.10, requireKvm = false }) {
+  async searchApprovedOffers({ requiredDiskGb, maxDph = 0.10, requireKvm = false, excludedMachineIds = null }) {
     const query = {
       verified: { eq: true },
       rentable: { eq: true },
@@ -227,6 +282,7 @@ class VastApiClient {
       requiredDiskGb,
       maxDph,
       requireKvm,
+      excludedMachineIds,
     });
   }
 
@@ -290,6 +346,9 @@ module.exports = {
   VastApiClient,
   calculateRequiredDiskGb,
   parseDriverMajorVersion,
+  extractCountryCode,
+  isBlockedGeolocation,
+  getGeoLatencyBonus,
   classifyRtxGpu,
   isDriverCompatible,
   calculateEffectiveDph,

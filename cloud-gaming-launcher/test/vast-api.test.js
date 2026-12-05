@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   calculateRequiredDiskGb,
+  isBlockedGeolocation,
+  getGeoLatencyBonus,
   isDriverCompatible,
   calculateEffectiveDph,
   filterAndRankOffers,
@@ -155,4 +157,81 @@ test('filterAndRankOffers prioriza maior placa RTX dentro do teto US$ 0.10/h e d
     requireKvm: true,
   });
   assert.deepEqual(kvmRanked.map((o) => o.id), [102]);
+});
+
+test('bloqueia hosts com firewall restritivo (CN/RU) e prioriza menor ping (Brasil/EUA sobre Asia)', () => {
+  assert.equal(isBlockedGeolocation('China, CN'), true);
+  assert.equal(isBlockedGeolocation('Moscow, RU'), true);
+  assert.equal(isBlockedGeolocation('Texas, US'), false);
+  assert.equal(isBlockedGeolocation('Sao Paulo, BR'), false);
+
+  assert.ok(getGeoLatencyBonus('Sao Paulo, BR') > getGeoLatencyBonus('Texas, US'));
+  assert.ok(getGeoLatencyBonus('Texas, US') > getGeoLatencyBonus('Sweden, SE'));
+  assert.ok(getGeoLatencyBonus('Sweden, SE') > getGeoLatencyBonus('Vietnam, VN'));
+
+  const geoOffers = [
+    {
+      id: 201,
+      machine_id: 9001,
+      gpu_name: 'RTX 5060 Ti',
+      geolocation: 'China, CN',
+      driver_version: '575.10',
+      dph_base: 0.08,
+      dph_total: 0.09,
+      storage_cost: 0.1,
+      disk_space: 100,
+      reliability2: 0.99,
+      inet_down: 2000,
+      inet_up: 500,
+      disk_bw: 3000,
+      inet_up_cost: 0.005,
+      inet_down_cost: 0,
+    },
+    {
+      id: 202,
+      machine_id: 9002,
+      gpu_name: 'RTX 4060 Ti',
+      geolocation: 'Vietnam, VN',
+      driver_version: '560.35',
+      dph_base: 0.08,
+      dph_total: 0.085,
+      storage_cost: 0.1,
+      disk_space: 100,
+      reliability2: 0.99,
+      inet_down: 900,
+      inet_up: 300,
+      disk_bw: 2500,
+      inet_up_cost: 0.005,
+      inet_down_cost: 0,
+    },
+    {
+      id: 203,
+      machine_id: 9003,
+      gpu_name: 'RTX 3070',
+      geolocation: 'Texas, US',
+      driver_version: '560.35',
+      dph_base: 0.09,
+      dph_total: 0.095,
+      storage_cost: 0.1,
+      disk_space: 100,
+      reliability2: 0.99,
+      inet_down: 900,
+      inet_up: 300,
+      disk_bw: 2500,
+      inet_up_cost: 0.005,
+      inet_down_cost: 0,
+    },
+  ];
+
+  const ranked = filterAndRankOffers(geoOffers, { requiredDiskGb: 40, maxDph: 0.10 });
+  // #201 (China) descartada; #203 (Texas, US) vence #202 (Vietnam, VN)
+  assert.deepEqual(ranked.map((o) => o.id), [203, 202]);
+
+  // Lista negra de failover descarta machine_id 9003
+  const afterFailover = filterAndRankOffers(geoOffers, {
+    requiredDiskGb: 40,
+    maxDph: 0.10,
+    excludedMachineIds: [9003],
+  });
+  assert.deepEqual(afterFailover.map((o) => o.id), [202]);
 });

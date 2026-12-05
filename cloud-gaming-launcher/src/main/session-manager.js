@@ -16,6 +16,7 @@ function sleep(ms) {
 class SessionManager extends EventEmitter {
   constructor() {
     super();
+    this._failedMachineIds = new Set();
     this.resetState();
     this._costInterval = null;
     this._abortRequested = false;
@@ -139,6 +140,7 @@ class SessionManager extends EventEmitter {
         requiredDiskGb,
         maxDph,
         requireKvm,
+        excludedMachineIds: this._failedMachineIds,
       });
 
       if (offers.length === 0) {
@@ -148,31 +150,6 @@ class SessionManager extends EventEmitter {
           'Tente elevar levemente o teto ou desativar o Modo KVM.'
         );
       }
-
-      const bestOffer = offers[0];
-      this._emitUpdate({
-        phase: 'provisioning',
-        percent: 18,
-        offer: bestOffer,
-        message: `Alocando ${bestOffer.gpu_name} (US$ ${bestOffer.effectiveDph.toFixed(3)}/h | ${Math.round(bestOffer.inet_down)} Mbps)...`,
-      });
-
-      const envVars = {
-        AUTO_RUN_ONSTART: '0',
-        NVIDIA_DRIVER_CAPABILITIES: 'all',
-        GAME_APPID: setupMode ? '' : String(game.appid),
-        SETUP_MODE: setupMode ? '1' : '0',
-        BIG_PICTURE: String(cfg.BIG_PICTURE_MODE || 'true').toLowerCase() === 'true' ? '1' : '0',
-        TAILSCALE_AUTH_KEY: cfg.TAILSCALE_AUTH_KEY,
-        TAILSCALE_HOSTNAME: tailscaleHostname,
-        RCLONE_REMOTE: cfg.RCLONE_REMOTE || 'gdrive:cloud-gaming',
-        RCLONE_CONFIG_B64: rcloneB64,
-        LAUNCHER_SSH_PUBKEY: publicKey,
-        STREAM_RES: cfg.STREAM_RESOLUTION || '1920x1080',
-        STREAM_FPS: String(cfg.STREAM_FPS || '60'),
-        IDLE_TIMEOUT_MINUTES: String(cfg.IDLE_TIMEOUT_MINUTES || '15'),
-        VAST_API_KEY: cfg.VAST_API_KEY,
-      };
 
       const hotReloadBootstrap = [
         'if [ -n "$RCLONE_CONFIG_B64" ]; then',
@@ -184,56 +161,125 @@ class SessionManager extends EventEmitter {
         'exec tail -f /dev/null',
       ].join(' ');
 
-      const instanceId = await vast.createInstance(bestOffer.id, {
-        image: cfg.DOCKER_IMAGE,
-        diskGb: requiredDiskGb,
-        env: envVars,
-        args: ['bash', '-c', hotReloadBootstrap],
-        label: setupMode ? 'cloud-gaming-setup' : `cloud-gaming-${game.appid}`,
-      });
-
-      this._emitUpdate({
-        instanceId,
-        startedAt: Date.now(),
-        percent: 25,
-        message: `Instância #${instanceId} criada (${bestOffer.gpu_name}). Aguardando contêiner iniciar na Vast.ai...`,
-      });
-      this._startCostTicker(usdToBrl);
-
-      // 1. Aguarda o conteiner entrar em running na Vast.ai e conectar ao Tailscale
+      const maxHostAttempts = Math.min(3, offers.length);
+      let bestOffer = null;
+      let instanceId = null;
       let tailscaleIp = null;
-      const maxProvisionWaitMs = 6 * 60 * 1000;
-      const waitStart = Date.now();
+      let lastHostError = null;
 
-      this._emitUpdate({
-        phase: 'tailscale',
-        percent: 35,
-        message: `Subindo imagem Docker e aguardando conexão Tailscale (${tailscaleHostname})...`,
-      });
-
-      while (Date.now() - waitStart < maxProvisionWaitMs) {
+      // Failover automatico em ate 3 servidores diferentes caso algum host tenha falha de rede/Docker
+      for (let attemptIdx = 0; attemptIdx < maxHostAttempts; attemptIdx++) {
         if (this._abortRequested) throw new Error('Sessão cancelada pelo usuário.');
 
-        const peerIp = await findPeerIpByHostname(tailscaleHostname, cfg).catch(() => null);
-        if (peerIp) {
-          tailscaleIp = peerIp;
-          break;
-        }
+        const candidate = offers[attemptIdx];
+        const shortAttemptId = crypto.randomBytes(2).toString('hex');
+        const attemptHostname = attemptIdx === 0 ? tailscaleHostname : `cloud-rig-${shortAttemptId}`;
+        const geoLabel = candidate.geolocation ? ` em ${candidate.geolocation}` : '';
 
-        const inst = await vast.getInstance(instanceId).catch(() => null);
-        if (inst?.status_msg && /error|failed|cannot|denied/i.test(inst.status_msg)) {
-          throw new Error(`Erro no host da Vast.ai ao puxar imagem: ${inst.status_msg}`);
-        }
-        const statusHint = inst?.actual_status || inst?.cur_state || 'carregando imagem';
         this._emitUpdate({
-          message: `Vast.ai [${statusHint}] — aguardando túnel privado Tailscale (${tailscaleHostname})...`,
+          phase: 'provisioning',
+          percent: 18,
+          offer: candidate,
+          tailscaleHostname: attemptHostname,
+          instanceId: null,
+          tailscaleIp: null,
+          message:
+            `${attemptIdx > 0 ? `[Failover ${attemptIdx + 1}/${maxHostAttempts}] ` : ''}` +
+            `Alocando ${candidate.gpu_name}${geoLabel} (US$ ${candidate.effectiveDph.toFixed(3)}/h | ${Math.round(candidate.inet_down)} Mbps)...`,
         });
 
-        await sleep(3500);
+        const envVars = {
+          AUTO_RUN_ONSTART: '0',
+          NVIDIA_DRIVER_CAPABILITIES: 'all',
+          GAME_APPID: setupMode ? '' : String(game.appid),
+          SETUP_MODE: setupMode ? '1' : '0',
+          BIG_PICTURE: String(cfg.BIG_PICTURE_MODE || 'true').toLowerCase() === 'true' ? '1' : '0',
+          TAILSCALE_AUTH_KEY: cfg.TAILSCALE_AUTH_KEY,
+          TAILSCALE_HOSTNAME: attemptHostname,
+          RCLONE_REMOTE: cfg.RCLONE_REMOTE || 'gdrive:cloud-gaming',
+          RCLONE_CONFIG_B64: rcloneB64,
+          LAUNCHER_SSH_PUBKEY: publicKey,
+          STREAM_RES: cfg.STREAM_RESOLUTION || '1920x1080',
+          STREAM_FPS: String(cfg.STREAM_FPS || '60'),
+          IDLE_TIMEOUT_MINUTES: String(cfg.IDLE_TIMEOUT_MINUTES || '15'),
+          VAST_API_KEY: cfg.VAST_API_KEY,
+        };
+
+        let createdId = null;
+        try {
+          createdId = await vast.createInstance(candidate.id, {
+            image: cfg.DOCKER_IMAGE,
+            diskGb: requiredDiskGb,
+            env: envVars,
+            args: ['bash', '-c', hotReloadBootstrap],
+            label: setupMode ? 'cloud-gaming-setup' : `cloud-gaming-${game.appid}`,
+          });
+
+          this._emitUpdate({
+            instanceId: createdId,
+            startedAt: Date.now(),
+            percent: 28,
+            message: `Instância #${createdId} criada (${candidate.gpu_name}${geoLabel}). Baixando imagem e subindo Tailscale...`,
+          });
+          this._startCostTicker(usdToBrl);
+
+          const maxProvisionWaitMs = 5 * 60 * 1000;
+          const waitStart = Date.now();
+          let connectedIp = null;
+
+          this._emitUpdate({
+            phase: 'tailscale',
+            percent: 36,
+          });
+
+          while (Date.now() - waitStart < maxProvisionWaitMs) {
+            if (this._abortRequested) throw new Error('Sessão cancelada pelo usuário.');
+
+            const peerIp = await findPeerIpByHostname(attemptHostname, cfg).catch(() => null);
+            if (peerIp) {
+              connectedIp = peerIp;
+              break;
+            }
+
+            const inst = await vast.getInstance(createdId).catch(() => null);
+            if (inst?.status_msg && /error response from daemon|tls handshake timeout|pull access denied|failed|cannot|denied/i.test(inst.status_msg)) {
+              throw new Error(`Erro no host (${candidate.geolocation || 'Vast.ai'}): ${inst.status_msg}`);
+            }
+            const statusHint = inst?.actual_status || inst?.cur_state || 'carregando imagem';
+            this._emitUpdate({
+              message: `Vast.ai [${statusHint}]${geoLabel} — aguardando túnel Tailscale (${attemptHostname})...`,
+            });
+
+            await sleep(3500);
+          }
+
+          if (!connectedIp) {
+            throw new Error(`Tempo esgotado aguardando Tailscale no host ${candidate.geolocation || candidate.id}.`);
+          }
+
+          bestOffer = candidate;
+          instanceId = createdId;
+          tailscaleIp = connectedIp;
+          break;
+        } catch (hostErr) {
+          if (this._abortRequested) throw hostErr;
+          lastHostError = hostErr;
+          if (candidate.machine_id != null) {
+            this._failedMachineIds.add(Number(candidate.machine_id));
+          }
+          if (createdId) {
+            this._stopCostTicker();
+            this._emitUpdate({
+              message: `Host em ${candidate.geolocation || 'Vast.ai'} falhou (${hostErr.message}). Destruindo #${createdId} e tentando próximo servidor...`,
+            });
+            await vast.destroyInstance(createdId).catch(() => {});
+            this.state.instanceId = null;
+          }
+        }
       }
 
-      if (!tailscaleIp) {
-        throw new Error('Tempo esgotado (6 min) aguardando a VM conectar na sua rede Tailscale.');
+      if (!tailscaleIp || !instanceId || !bestOffer) {
+        throw lastHostError || new Error('Não foi possível conectar nenhum dos servidores testados ao Tailscale.');
       }
 
       this._emitUpdate({

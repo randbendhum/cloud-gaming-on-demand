@@ -401,9 +401,10 @@ function renderSessionDock(state) {
   document.getElementById('sessionMessage').textContent = sessionState.message || '';
   document.getElementById('sessionProgressFill').style.width = `${sessionState.percent || 0}%`;
 
+  const geoSuffix = sessionState.offer?.geolocation ? ` • ${sessionState.offer.geolocation}` : '';
   document.getElementById('metricGpu').textContent =
     sessionState.offer?.gpu_name
-      ? `${sessionState.offer.gpu_name}${sessionState.instanceId ? ` (#${sessionState.instanceId})` : ''}`
+      ? `${sessionState.offer.gpu_name}${geoSuffix}${sessionState.instanceId ? ` (#${sessionState.instanceId})` : ''}`
       : '--';
 
   document.getElementById('metricRate').textContent = sessionState.offer?.effectiveDph
@@ -423,8 +424,16 @@ function renderSessionDock(state) {
   setupBar.classList.toggle('hidden', sessionState.phase !== 'setup_ready');
 
   const isStopping = sessionState.phase === 'stopping';
-  document.getElementById('btnStopAndSave').disabled = isStopping;
-  document.getElementById('btnForceDestroy').disabled = isStopping;
+  const isDestroyedError = sessionState.phase === 'error' && !sessionState.instanceId;
+  const stopBtn = document.getElementById('btnStopAndSave');
+  const forceBtn = document.getElementById('btnForceDestroy');
+
+  stopBtn.disabled = isStopping;
+  stopBtn.textContent = isDestroyedError
+    ? 'Fechar Aviso (VM já destruída)'
+    : 'Desconectar (Salvar Saves & Destruir VM)';
+  forceBtn.disabled = isStopping;
+  forceBtn.classList.toggle('hidden', isDestroyedError);
 }
 
 /* =========================================================================
