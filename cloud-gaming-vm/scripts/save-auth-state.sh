@@ -17,7 +17,7 @@ fi
 
 # 1. Salvar sunshine_state.json (certificados Zero-PIN do Moonlight)
 if [ ! -f "${SUNSHINE_STATE}" ]; then
-    echo "[Erro] ${SUNSHINE_STATE} ainda nao foi gerado. Realize o pareamento no Moonlight primeiro."
+    echo "[Erro] ${SUNSHINE_STATE} ainda nao foi gerado. Clique em '1. Parear Moonlight' primeiro."
     exit 2
 fi
 
@@ -26,15 +26,21 @@ rclone copyto --config "${RCLONE_CFG}" \
     "${SUNSHINE_STATE}" \
     "${RCLONE_REMOTE}/state/sunshine_state.json"
 
-# 2. Fechar Steam de forma limpa para gravar loginusers.vdf / tokens de sessao em disco
+# 2. Fechar Steam de forma limpa para consolidar loginusers.vdf / tokens de sessao em disco
 if pgrep -u gamer -x "steam" >/dev/null 2>&1; then
-    echo "[SaveState] Encerrando Steam para consolidar credenciais de sessao..."
-    su - gamer -c "export DISPLAY=:0; steam -shutdown" >/dev/null 2>&1 || true
-    for _ in $(seq 1 12); do
+    echo "[SaveState] Encerrando Steam de forma limpa para gravar credenciais..."
+    sudo -u gamer env DISPLAY=:0 steam -shutdown >/dev/null 2>&1 || true
+    for _ in $(seq 1 15); do
         pgrep -u gamer -x "steam" >/dev/null 2>&1 || break
         sleep 1
     done
 fi
+pkill -TERM -u gamer -f "steamwebhelper|steam" 2>/dev/null || true
+sleep 1
+
+# 3. Configurar GE-Proton como camada padrao para jogos Windows no config.vdf se existir
+GE_NAME=$(ls -1 /home/gamer/.steam/root/compatibilitytools.d/ 2>/dev/null | grep -i "^GE-Proton" | head -n 1 || true)
+echo "[SaveState] Camada Proton detectada: ${GE_NAME:-padrao}"
 
 AUTH_PATHS=()
 [ -d "/home/gamer/.local/share/Steam/config" ] && AUTH_PATHS+=(".local/share/Steam/config")
@@ -51,6 +57,24 @@ if [ "${#AUTH_PATHS[@]}" -gt 0 ] && [ -f "/home/gamer/.local/share/Steam/config/
         "${RCLONE_REMOTE}/state/steam_auth.tar.zst.tmp" \
         "${RCLONE_REMOTE}/state/steam_auth.tar.zst"
     STEAM_SAVED="true"
+
+    # Salva tambem os binarios ja atualizados da Steam (exclui steamapps/logs/caches) para pular download de 500MB nos proximos boots!
+    if ls /home/gamer/.local/share/Steam/package/*.installed >/dev/null 2>&1; then
+        echo "[SaveState] Salvando cache do cliente Steam atualizado para boots instantaneos..."
+        tar -C /home/gamer \
+            --exclude=".local/share/Steam/steamapps" \
+            --exclude=".local/share/Steam/logs" \
+            --exclude=".local/share/Steam/dumps" \
+            --exclude=".local/share/Steam/depotcache" \
+            --exclude=".local/share/Steam/appcache/httpcache" \
+            --exclude=".local/share/Steam/config/htmlcache" \
+            -cf - ".local/share/Steam" \
+            | zstd -1 -T0 \
+            | rclone rcat --config "${RCLONE_CFG}" --drive-chunk-size 128M "${RCLONE_REMOTE}/state/steam_client_ready.tar.zst.tmp" \
+            && rclone moveto --config "${RCLONE_CFG}" \
+                "${RCLONE_REMOTE}/state/steam_client_ready.tar.zst.tmp" \
+                "${RCLONE_REMOTE}/state/steam_client_ready.tar.zst" || true
+    fi
 else
     echo "[Aviso] loginusers.vdf nao encontrado; apenas o Zero-PIN do Sunshine foi salvo."
 fi

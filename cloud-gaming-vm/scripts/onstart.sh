@@ -163,6 +163,12 @@ else
     echo "[Auth] Nenhum sunshine_state.json encontrado na nuvem (primeira execucao / pareamento necessario)."
 fi
 
+if echo "${STATE_LIST}" | grep -qx "steam_client_ready.tar.zst"; then
+    echo "[Auth] Restaurando cliente Steam pre-atualizado do Google Drive..."
+    rclone cat --config "${RCLONE_CFG}" --drive-chunk-size 128M "${RCLONE_REMOTE}/state/steam_client_ready.tar.zst" \
+        | tar --zstd -xf - -C /home/gamer/ || echo "[Aviso] Falha parcial ao extrair steam_client_ready.tar.zst"
+fi
+
 if echo "${STATE_LIST}" | grep -qx "steam_auth.tar.zst"; then
     echo "[Auth] Restaurando sessao de login da Steam..."
     rclone cat --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/steam_auth.tar.zst" \
@@ -255,8 +261,8 @@ fi
 
 # 5. Extrair Jogo e Saves via Streaming Pipe (ou Modo Setup Inicial)
 if [ "${SETUP_MODE}" = "1" ]; then
-    write_status "setup" 85 "Modo Pareamento Inicial ativo: abrindo Steam para login unico..." false
-    su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup steam >/tmp/steam.log 2>&1 &"
+    write_status "setup" 85 "Modo Pareamento Inicial ativo: preparando janela de login da Steam..." false
+    sudo -u gamer bash -c "nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh >/tmp/steam-wrapper.log 2>&1 </dev/null &"
 else
     if [ -z "${GAME_APPID:-}" ]; then
         fail_boot "GAME_APPID nao informado (e SETUP_MODE != 1)."
@@ -295,9 +301,9 @@ else
 
     write_status "launch_steam" 92 "Iniciando Steam e preparando execucao do jogo..." false
     if [ "${BIG_PICTURE}" = "1" ]; then
-        su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup steam -tenfoot -applaunch '${GAME_APPID}' >/tmp/steam.log 2>&1 &"
+        sudo -u gamer bash -c "nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh -tenfoot -applaunch '${GAME_APPID}' >/tmp/steam-wrapper.log 2>&1 </dev/null &"
     else
-        su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup steam -silent -applaunch '${GAME_APPID}' >/tmp/steam.log 2>&1 &"
+        sudo -u gamer bash -c "nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh -silent -applaunch '${GAME_APPID}' >/tmp/steam-wrapper.log 2>&1 </dev/null &"
     fi
 fi
 

@@ -12,22 +12,22 @@ export PULSE_SERVER="unix:/run/user/1000/pulse/native"
 export __NV_PRIME_RENDER_OFFLOAD=1
 export __GLX_VENDOR_LIBRARY_NAME=nvidia
 
-# Se a Steam ja estiver aberta pelo onstart.sh, apenas foca a janela; caso contrario inicia
+# Se a Steam ja estiver aberta pelo onstart.sh, apenas dispara o jogo; caso contrario inicia via launch-steam-safe.sh
 if pgrep -u gamer -x "steam" >/dev/null 2>&1; then
     if [ -n "${GAME_APPID:-}" ] && [ "${SETUP_MODE:-0}" != "1" ]; then
-        nohup steam "steam://rungameid/${GAME_APPID}" >/tmp/steam-launch.log 2>&1 &
+        nohup steam -noverifyfiles -cef-disable-sandbox "steam://rungameid/${GAME_APPID}" >/tmp/steam-launch.log 2>&1 &
     fi
 else
     if [ "${SETUP_MODE:-0}" = "1" ]; then
-        nohup steam >/tmp/steam.log 2>&1 &
+        nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh >/tmp/steam-wrapper.log 2>&1 &
     elif [ -n "${GAME_APPID:-}" ]; then
         if [ "${BIG_PICTURE:-0}" = "1" ]; then
-            nohup steam -tenfoot -applaunch "${GAME_APPID}" >/tmp/steam.log 2>&1 &
+            nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh -tenfoot -applaunch "${GAME_APPID}" >/tmp/steam-wrapper.log 2>&1 &
         else
-            nohup steam -silent -applaunch "${GAME_APPID}" >/tmp/steam.log 2>&1 &
+            nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh -silent -applaunch "${GAME_APPID}" >/tmp/steam-wrapper.log 2>&1 &
         fi
     else
-        nohup steam -tenfoot >/tmp/steam.log 2>&1 &
+        nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh -tenfoot >/tmp/steam-wrapper.log 2>&1 &
     fi
 fi
 
