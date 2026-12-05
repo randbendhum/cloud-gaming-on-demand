@@ -1,28 +1,33 @@
 'use strict';
 
+const http = require('node:http');
 const https = require('node:https');
 const { spawn } = require('node:child_process');
 const { loadConfig, resolveExecutablePaths } = require('./config-store');
 
 /**
- * Verifica se a porta HTTPS do Sunshine (47989 ou 47990) ja esta respondendo sobre o tunel Tailscale.
+ * Verifica se o Sunshine ja esta aceitando conexoes no tunel Tailscale
+ * (47989 usa HTTP GameStream /serverinfo; 47990 e 47984 usam HTTPS).
  */
 function checkSunshineReady(hostIp, port = 47989, timeoutMs = 3500) {
   return new Promise((resolve) => {
-    const req = https.request(
-      {
-        hostname: hostIp,
-        port,
-        path: '/serverinfo',
-        method: 'GET',
-        rejectUnauthorized: false,
-        timeout: timeoutMs,
-      },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode >= 200 && res.statusCode < 500);
-      }
-    );
+    const useHttps = Number(port) === 47990 || Number(port) === 47984;
+    const client = useHttps ? https : http;
+    const reqOpts = {
+      hostname: hostIp,
+      port,
+      path: Number(port) === 47990 ? '/' : '/serverinfo',
+      method: 'GET',
+      timeout: timeoutMs,
+    };
+    if (useHttps) {
+      reqOpts.rejectUnauthorized = false;
+    }
+
+    const req = client.request(reqOpts, (res) => {
+      res.resume();
+      resolve(res.statusCode >= 200 && res.statusCode < 500);
+    });
 
     req.on('timeout', () => {
       req.destroy();

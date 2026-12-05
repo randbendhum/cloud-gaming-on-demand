@@ -159,6 +159,7 @@ class SessionManager extends EventEmitter {
 
       const envVars = {
         AUTO_RUN_ONSTART: '0',
+        NVIDIA_DRIVER_CAPABILITIES: 'all',
         GAME_APPID: setupMode ? '' : String(game.appid),
         SETUP_MODE: setupMode ? '1' : '0',
         BIG_PICTURE: String(cfg.BIG_PICTURE_MODE || 'true').toLowerCase() === 'true' ? '1' : '0',

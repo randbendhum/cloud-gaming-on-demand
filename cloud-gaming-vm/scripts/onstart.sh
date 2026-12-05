@@ -150,18 +150,20 @@ if rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/scripts/" >/dev/null 2>
     fi
 fi
 
-# Restaurar sunshine_state.json (Zero-PIN)
+# Restaurar sunshine_state.json (Zero-PIN) e sessao Steam (Zero-Login) com listagem unica rapida
 mkdir -p /home/gamer/.config/sunshine
-if rclone copyto --config "${RCLONE_CFG}" \
-    "${RCLONE_REMOTE}/state/sunshine_state.json" \
-    /home/gamer/.config/sunshine/sunshine_state.json 2>/dev/null; then
-    echo "[Auth] sunshine_state.json restaurado com sucesso (Zero-PIN ativo)."
+STATE_LIST=$(rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/" 2>/dev/null || true)
+
+if echo "${STATE_LIST}" | grep -qx "sunshine_state.json"; then
+    rclone copyto --config "${RCLONE_CFG}" \
+        "${RCLONE_REMOTE}/state/sunshine_state.json" \
+        /home/gamer/.config/sunshine/sunshine_state.json && \
+        echo "[Auth] sunshine_state.json restaurado com sucesso (Zero-PIN ativo)."
 else
     echo "[Auth] Nenhum sunshine_state.json encontrado na nuvem (primeira execucao / pareamento necessario)."
 fi
 
-# Restaurar sessao da Steam (Zero-Login)
-if rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/steam_auth.tar.zst" 2>/dev/null | grep -q "steam_auth.tar.zst"; then
+if echo "${STATE_LIST}" | grep -qx "steam_auth.tar.zst"; then
     echo "[Auth] Restaurando sessao de login da Steam..."
     rclone cat --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/steam_auth.tar.zst" \
         | tar --zstd -xf - -C /home/gamer/ || echo "[Aviso] Falha parcial ao extrair steam_auth.tar.zst"
@@ -186,6 +188,7 @@ else
     echo "[Input] /dev/uinput indisponivel no conteiner — usando extensao X11 XTEST para Teclado/Mouse."
 fi
 chmod -R a+rw /dev/dri/* 2>/dev/null || true
+chmod a+rw /dev/nvidia* 2>/dev/null || true
 
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
 nohup Xorg :0 -config /etc/X11/xorg-dummy.conf -noreset -nolisten tcp -logfile /var/log/Xorg.0.log >/dev/null 2>&1 &
@@ -211,15 +214,29 @@ elif [ "${STREAM_RES}" = "1280x720" ]; then
 fi
 
 # Iniciar PulseAudio e Window Manager Openbox como usuario gamer
-su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1 && pactl set-default-sink sink-sunshine-stereo || true"
-su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000; nohup openbox >/tmp/openbox.log 2>&1 &"
+sudo -u gamer env DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 bash -c "pulseaudio --start --exit-idle-time=-1 && pactl set-default-sink sink-sunshine-stereo || true"
+sudo -u gamer env DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 bash -c "nohup openbox >/tmp/openbox.log 2>&1 &"
 
-# Garantir credenciais Web UI do Sunshine (usadas na API /api/pin durante pareamento inicial)
-su - gamer -c "sunshine --creds '${SUNSHINE_USER}' '${SUNSHINE_PASS}'" >/dev/null 2>&1 || true
+# Limpar opcoes antigas do sunshine.conf caso imagem anterior ainda esteja em cache
+sed -i '/^channels\s*=/d' /home/gamer/.config/sunshine/sunshine.conf 2>/dev/null || true
+sed -i '/^encoder\s*=/d' /home/gamer/.config/sunshine/sunshine.conf 2>/dev/null || true
 
-# Iniciar Sunshine
-su - gamer -c "export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia; nohup sunshine >/var/log/sunshine.log 2>&1 &"
-chmod 666 /var/log/sunshine.log 2>/dev/null || true
+# Garantir arquivo de log gravavel pelo usuario gamer e credenciais da Web UI do Sunshine
+touch /var/log/sunshine.log
+chown gamer:gamer /var/log/sunshine.log
+chmod 664 /var/log/sunshine.log
+sudo -u gamer env HOME=/home/gamer sunshine --creds "${SUNSHINE_USER}" "${SUNSHINE_PASS}" >/dev/null 2>&1 || true
+
+# Iniciar Sunshine com aceleracao NVIDIA NVENC e captura X11 (:0)
+sudo -u gamer env \
+    HOME=/home/gamer \
+    USER=gamer \
+    DISPLAY=:0 \
+    XDG_RUNTIME_DIR=/run/user/1000 \
+    PULSE_SERVER=unix:/run/user/1000/pulse/native \
+    __NV_PRIME_RENDER_OFFLOAD=1 \
+    __GLX_VENDOR_LIBRARY_NAME=nvidia \
+    bash -c "nohup sunshine >/var/log/sunshine.log 2>&1 &"
 
 # 5. Extrair Jogo e Saves via Streaming Pipe (ou Modo Setup Inicial)
 if [ "${SETUP_MODE}" = "1" ]; then
@@ -269,9 +286,9 @@ else
     fi
 fi
 
-# Aguardar porta HTTPS 47989 do Sunshine responder antes de liberar o Moonlight no Windows
+# Aguardar portas 47989 (HTTP GameStream) e 47990 (HTTPS Web UI) do Sunshine ficarem ativas
 for _ in $(seq 1 30); do
-    if curl -sk --max-time 2 https://127.0.0.1:47989 >/dev/null 2>&1 || ss -tln | grep -q ':47989 '; then
+    if curl -sk --max-time 2 https://127.0.0.1:47990 >/dev/null 2>&1 && curl -s --max-time 2 http://127.0.0.1:47989/serverinfo >/dev/null 2>&1; then
         break
     fi
     sleep 1
