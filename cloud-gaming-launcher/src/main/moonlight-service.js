@@ -2,8 +2,19 @@
 
 const http = require('node:http');
 const https = require('node:https');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { loadConfig, resolveExecutablePaths } = require('./config-store');
+
+function closeExistingMoonlightIfAny() {
+  try {
+    execFileSync('taskkill.exe', ['/F', '/IM', 'Moonlight.exe'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } catch {
+    // Moonlight nao estava aberto
+  }
+}
 
 /**
  * Verifica se o Sunshine ja esta aceitando conexoes no tunel Tailscale
@@ -132,8 +143,9 @@ function autoPairMoonlight(hostIp, cfg = loadConfig()) {
       return;
     }
 
+    closeExistingMoonlightIfAny();
     const randomPin = String(Math.floor(1000 + Math.random() * 9000));
-    const child = spawn(moonlightBin, ['pair', hostIp, '--pin', randomPin], {
+    const child = spawn(moonlightBin, ['--pin', randomPin, 'pair', hostIp], {
       windowsHide: false,
     });
 
@@ -202,6 +214,7 @@ function launchMoonlightStream({ hostIp, appName = 'Steam', cfg = loadConfig() }
   }
   args.push('stream', hostIp, appName);
 
+  closeExistingMoonlightIfAny();
   const child = spawn(moonlightBin, args, {
     windowsHide: false,
     stdio: 'ignore',
