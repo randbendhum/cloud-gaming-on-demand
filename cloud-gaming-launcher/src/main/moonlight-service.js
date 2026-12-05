@@ -17,6 +17,74 @@ function closeExistingMoonlightIfAny() {
 }
 
 /**
+ * Remove entradas antigas 'Cloud-Rig' do Registro do Moonlight no Windows antes de um novo pareamento,
+ * evitando 'Certificate verification failed (Error 401)' causado por srvcert antigo em cache.
+ * Preserva quaisquer outros PCs locais que o usuario tenha pareado no Moonlight.
+ */
+function clearCloudRigHostsFromRegistry() {
+  if (process.platform !== 'win32') return;
+  const psScript = [
+    "$base = 'HKCU:\\Software\\Moonlight Game Streaming Project\\Moonlight\\hosts'",
+    'if (-not (Test-Path -LiteralPath $base)) { exit 0 }',
+    "$subkeys = @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\\d+$' } | Sort-Object { [int]$_.PSChildName })",
+    'if ($subkeys.Count -eq 0) { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue; exit 0 }',
+    "$keep = @($subkeys | Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath -Name hostname -ErrorAction SilentlyContinue).hostname -ne 'Cloud-Rig' })",
+    'if ($keep.Count -eq 0) { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue; exit 0 }',
+    'if ($keep.Count -eq $subkeys.Count) { exit 0 }',
+    "$tmp = 'HKCU:\\Software\\Moonlight Game Streaming Project\\Moonlight\\hosts_tmp_clean'",
+    'Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue',
+    'New-Item -Path $tmp -Force | Out-Null',
+    '$idx = 1',
+    'foreach ($k in $keep) { Copy-Item -LiteralPath $k.PSPath -Destination "$tmp\\$idx" -Recurse -Force; $idx++ }',
+    'New-ItemProperty -LiteralPath $tmp -Name size -PropertyType QWord -Value $keep.Count -Force | Out-Null',
+    'Remove-Item -LiteralPath $base -Recurse -Force',
+    "Rename-Item -LiteralPath $tmp -NewName 'hosts' -Force",
+  ].join('; ');
+
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 8000,
+    });
+  } catch {
+    // Ignora falha nao-critica de limpeza de cache do Registro
+  }
+}
+
+/**
+ * Atualiza o endereco IP Tailscale efemero (100.x.y.z) na entrada 'Cloud-Rig' ja pareada no Moonlight,
+ * garantindo conexao Zero-PIN instantanea em qualquer nova VM efemera sem conflito de IP antigo.
+ */
+function syncCloudRigHostIpInRegistry(hostIp) {
+  if (process.platform !== 'win32' || !hostIp) return;
+  const safeIp = String(hostIp).replace(/[^0-9a-fA-F.:]/g, '');
+  if (!safeIp) return;
+
+  const psScript = [
+    "$base = 'HKCU:\\Software\\Moonlight Game Streaming Project\\Moonlight\\hosts'",
+    'if (-not (Test-Path -LiteralPath $base)) { exit 0 }',
+    'Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue | ForEach-Object {',
+    '  $p = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue',
+    "  if ($p -and $p.hostname -eq 'Cloud-Rig') {",
+    `    Set-ItemProperty -LiteralPath $_.PSPath -Name manualaddress -Value '${safeIp}' -ErrorAction SilentlyContinue`,
+    `    if ($p.localaddress) { Set-ItemProperty -LiteralPath $_.PSPath -Name localaddress -Value '${safeIp}' -ErrorAction SilentlyContinue }`,
+    '  }',
+    '}',
+  ].join('; ');
+
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 6000,
+    });
+  } catch {
+    // Ignora caso chave ainda nao exista
+  }
+}
+
+/**
  * Verifica se o Sunshine ja esta aceitando conexoes no tunel Tailscale
  * (47989 usa HTTP GameStream /serverinfo; 47990 e 47984 usam HTTPS).
  */
@@ -144,6 +212,7 @@ function autoPairMoonlight(hostIp, cfg = loadConfig()) {
     }
 
     closeExistingMoonlightIfAny();
+    clearCloudRigHostsFromRegistry();
     const randomPin = String(Math.floor(1000 + Math.random() * 9000));
     const child = spawn(moonlightBin, ['--pin', randomPin, 'pair', hostIp], {
       windowsHide: false,
@@ -215,6 +284,7 @@ function launchMoonlightStream({ hostIp, appName = 'Steam', cfg = loadConfig() }
   args.push('stream', hostIp, appName);
 
   closeExistingMoonlightIfAny();
+  syncCloudRigHostIpInRegistry(hostIp);
   const child = spawn(moonlightBin, args, {
     windowsHide: false,
     stdio: 'ignore',
@@ -228,4 +298,6 @@ module.exports = {
   submitPinToSunshineApi,
   autoPairMoonlight,
   launchMoonlightStream,
+  clearCloudRigHostsFromRegistry,
+  syncCloudRigHostIpInRegistry,
 };

@@ -2,12 +2,17 @@
 
 const EventEmitter = require('node:events');
 const crypto = require('node:crypto');
-const { loadConfig, ensureSshKeyPair } = require('./config-store');
+const fs = require('node:fs');
+const path = require('node:path');
+const { LAUNCHER_ROOT, loadConfig, ensureSshKeyPair } = require('./config-store');
 const { VastApiClient, calculateRequiredDiskGb } = require('./vast-api');
 const { getRcloneConfigBase64, syncVmScriptsToDrive } = require('./rclone-service');
 const { findPeerIpByHostname } = require('./tailscale-service');
 const { runRemoteSshCommand, readRemoteBootStatus } = require('./ssh-service');
 const { checkSunshineReady, autoPairMoonlight, launchMoonlightStream } = require('./moonlight-service');
+
+const FAILED_MACHINES_PATH = path.join(LAUNCHER_ROOT, '.keys', 'failed-machines.json');
+const FAILED_MACHINE_TTL_MS = 12 * 60 * 60 * 1000;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -16,10 +21,41 @@ function sleep(ms) {
 class SessionManager extends EventEmitter {
   constructor() {
     super();
-    this._failedMachineIds = new Set();
+    this._failedMachineIds = this._loadFailedMachines();
     this.resetState();
     this._costInterval = null;
     this._abortRequested = false;
+  }
+
+  _loadFailedMachines() {
+    try {
+      if (!fs.existsSync(FAILED_MACHINES_PATH)) return new Set();
+      const entries = JSON.parse(fs.readFileSync(FAILED_MACHINES_PATH, 'utf8'));
+      const now = Date.now();
+      const active = entries.filter((e) => e && e.id != null && now - Number(e.ts || 0) < FAILED_MACHINE_TTL_MS);
+      return new Set(active.map((e) => Number(e.id)));
+    } catch {
+      return new Set();
+    }
+  }
+
+  _recordFailedMachine(machineId) {
+    if (machineId == null) return;
+    const numId = Number(machineId);
+    this._failedMachineIds.add(numId);
+    try {
+      fs.mkdirSync(path.dirname(FAILED_MACHINES_PATH), { recursive: true });
+      let entries = [];
+      if (fs.existsSync(FAILED_MACHINES_PATH)) {
+        entries = JSON.parse(fs.readFileSync(FAILED_MACHINES_PATH, 'utf8')) || [];
+      }
+      const now = Date.now();
+      const filtered = entries.filter((e) => e && Number(e.id) !== numId && now - Number(e.ts || 0) < FAILED_MACHINE_TTL_MS);
+      filtered.push({ id: numId, ts: now });
+      fs.writeFileSync(FAILED_MACHINES_PATH, JSON.stringify(filtered, null, 2), 'utf8');
+    } catch {
+      // Ignora erro nao-critico de cache local
+    }
   }
 
   resetState() {
@@ -153,15 +189,15 @@ class SessionManager extends EventEmitter {
 
       const hotReloadBootstrap = [
         'if [ -n "$RCLONE_CONFIG_B64" ]; then',
-        '  echo "$RCLONE_CONFIG_B64" | base64 -d > /dev/shm/rclone.conf && chmod 600 /dev/shm/rclone.conf;',
-        '  rclone copy --config /dev/shm/rclone.conf "${RCLONE_REMOTE}/scripts/" /opt/cloud-gaming/scripts/ 2>/dev/null || true;',
+        '  echo "$RCLONE_CONFIG_B64" | base64 -d > /run/rclone.conf && chmod 600 /run/rclone.conf;',
+        '  rclone copy --config /run/rclone.conf "${RCLONE_REMOTE}/scripts/" /opt/cloud-gaming/scripts/ 2>/dev/null || true;',
         '  chmod +x /opt/cloud-gaming/scripts/*.sh;',
         'fi;',
         '/opt/cloud-gaming/scripts/onstart.sh >> /var/log/cloud-gaming-boot.log 2>&1 &',
         'exec tail -f /dev/null',
       ].join(' ');
 
-      const maxHostAttempts = Math.min(3, offers.length);
+      const maxHostAttempts = Math.min(4, offers.length);
       let bestOffer = null;
       let instanceId = null;
       let tailscaleIp = null;
@@ -265,7 +301,7 @@ class SessionManager extends EventEmitter {
           if (this._abortRequested) throw hostErr;
           lastHostError = hostErr;
           if (candidate.machine_id != null) {
-            this._failedMachineIds.add(Number(candidate.machine_id));
+            this._recordFailedMachine(candidate.machine_id);
           }
           if (createdId) {
             this._stopCostTicker();
@@ -366,7 +402,10 @@ class SessionManager extends EventEmitter {
 
       return this.getState();
     } catch (err) {
-      // Se uma instancia ja havia sido alocada na Vast.ai antes da falha, destroi imediatamente para nao cobrar!
+      // Se uma instancia ja havia sido alocada na Vast.ai antes da falha (ex.: erro de Xorg pos-Tailscale), registra machine_id e destroi!
+      if (this.state.offer?.machine_id != null) {
+        this._recordFailedMachine(this.state.offer.machine_id);
+      }
       if (this.state.instanceId) {
         const orphanId = this.state.instanceId;
         this._emitUpdate({
@@ -429,7 +468,7 @@ class SessionManager extends EventEmitter {
     const { stdout } = await runRemoteSshCommand(
       this.state.tailscaleIp,
       '/opt/cloud-gaming/scripts/save-auth-state.sh',
-      { timeoutMs: 120000 }
+      { timeoutMs: 240000 }
     );
 
     await this.stopSession({ saveProgress: false });

@@ -6,22 +6,35 @@ if [ -f /run/cloud-gaming.env ]; then
     source /run/cloud-gaming.env
 fi
 
-RCLONE_CFG="${RCLONE_CFG:-/dev/shm/rclone.conf}"
+RCLONE_CFG="${RCLONE_CFG:-/run/rclone.conf}"
+[ -f "${RCLONE_CFG}" ] || RCLONE_CFG="/dev/shm/rclone.conf"
 RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive:cloud-gaming}"
-SUNSHINE_STATE="/home/gamer/.config/sunshine/sunshine_state.json"
+SUNSHINE_DIR="/home/gamer/.config/sunshine"
+SUNSHINE_STATE="${SUNSHINE_DIR}/sunshine_state.json"
 
 if [ ! -f "${RCLONE_CFG}" ]; then
     echo "[Erro] Configuracao do rclone nao encontrada em ${RCLONE_CFG}."
     exit 1
 fi
 
-# 1. Salvar sunshine_state.json (certificados Zero-PIN do Moonlight)
+# 1. Salvar sunshine_state.json + certificados TLS do servidor (credentials/cacert.pem + cakey.pem)
 if [ ! -f "${SUNSHINE_STATE}" ]; then
     echo "[Erro] ${SUNSHINE_STATE} ainda nao foi gerado. Clique em '1. Parear Moonlight' primeiro."
     exit 2
 fi
 
-echo "[SaveState] Enviando sunshine_state.json para ${RCLONE_REMOTE}/state/sunshine_state.json ..."
+echo "[SaveState] Compactando e enviando identidade completa do Sunshine (sunshine_auth.tar.zst) ..."
+tar -C "${SUNSHINE_DIR}" \
+    --exclude="sunshine.conf" \
+    --exclude="apps.json" \
+    --exclude="sunshine.log*" \
+    -cf - . \
+    | zstd -3 -T0 \
+    | rclone rcat --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/sunshine_auth.tar.zst.tmp"
+rclone moveto --config "${RCLONE_CFG}" \
+    "${RCLONE_REMOTE}/state/sunshine_auth.tar.zst.tmp" \
+    "${RCLONE_REMOTE}/state/sunshine_auth.tar.zst"
+
 rclone copyto --config "${RCLONE_CFG}" \
     "${SUNSHINE_STATE}" \
     "${RCLONE_REMOTE}/state/sunshine_state.json"

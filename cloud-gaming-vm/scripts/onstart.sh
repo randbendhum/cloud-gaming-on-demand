@@ -6,7 +6,7 @@ exec > >(tee -a /var/log/cloud-gaming-boot.log) 2>&1
 
 STATUS_FILE="/tmp/boot_status.json"
 RUNTIME_ENV="/run/cloud-gaming.env"
-RCLONE_CFG="/dev/shm/rclone.conf"
+RCLONE_CFG="/run/rclone.conf"
 
 write_status() {
     local stage="$1"
@@ -131,13 +131,14 @@ fi
 TS_IP=$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 | head -n 1 || true)
 echo "[Tailscale] Conectado com sucesso! Host=${TAILSCALE_HOSTNAME} IP=${TS_IP}"
 
-# 3. Configurar rclone em RAM (/dev/shm) para nunca gravar OAuth no disco
+# 3. Configurar rclone em RAM (/run tmpfs) mantendo /dev/shm 100% livre para Chromium/Jogos
 write_status "auth" 25 "Restaurando certificados Zero-PIN do Sunshine e sessao da Steam..." false
 
 if [ -z "${RCLONE_CONFIG_B64:-}" ]; then
     fail_boot "RCLONE_CONFIG_B64 ausente nas variaveis de ambiente."
 fi
 
+rm -f /dev/shm/rclone.conf 2>/dev/null || true
 echo "${RCLONE_CONFIG_B64}" | base64 -d > "${RCLONE_CFG}"
 chmod 600 "${RCLONE_CFG}"
 
@@ -150,17 +151,16 @@ if rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/scripts/" >/dev/null 2>
     fi
 fi
 
-# Restaurar sunshine_state.json (Zero-PIN) e sessao Steam (Zero-Login) com listagem unica rapida
+# Restaurar identidade completa do Sunshine (sunshine_state.json + credentials TLS) e sessao Steam
 mkdir -p /home/gamer/.config/sunshine
 STATE_LIST=$(rclone lsf --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/" 2>/dev/null || true)
 
-if echo "${STATE_LIST}" | grep -qx "sunshine_state.json"; then
-    rclone copyto --config "${RCLONE_CFG}" \
-        "${RCLONE_REMOTE}/state/sunshine_state.json" \
-        /home/gamer/.config/sunshine/sunshine_state.json && \
-        echo "[Auth] sunshine_state.json restaurado com sucesso (Zero-PIN ativo)."
+if echo "${STATE_LIST}" | grep -qx "sunshine_auth.tar.zst"; then
+    rclone cat --config "${RCLONE_CFG}" "${RCLONE_REMOTE}/state/sunshine_auth.tar.zst" \
+        | tar --zstd -xf - -C /home/gamer/.config/sunshine/ && \
+        echo "[Auth] Certificados TLS + sunshine_state.json restaurados com sucesso (Zero-PIN sem Error 401)."
 else
-    echo "[Auth] Nenhum sunshine_state.json encontrado na nuvem (primeira execucao / pareamento necessario)."
+    echo "[Auth] Nenhum pacote completo sunshine_auth.tar.zst na nuvem (pareamento inicial necessario)."
 fi
 
 if echo "${STATE_LIST}" | grep -qx "steam_client_ready.tar.zst"; then
@@ -240,7 +240,9 @@ sed -i '/^encoder\s*=/d' /home/gamer/.config/sunshine/sunshine.conf 2>/dev/null 
 touch /var/log/sunshine.log
 chown gamer:gamer /var/log/sunshine.log
 chmod 664 /var/log/sunshine.log
-sudo -u gamer env HOME=/home/gamer sunshine --creds "${SUNSHINE_USER}" "${SUNSHINE_PASS}" >/dev/null 2>&1 || true
+if [ ! -f /home/gamer/.config/sunshine/sunshine_state.json ]; then
+    sudo -u gamer env HOME=/home/gamer sunshine --creds "${SUNSHINE_USER}" "${SUNSHINE_PASS}" >/dev/null 2>&1 || true
+fi
 
 # Iniciar Sunshine com aceleracao NVIDIA NVENC e captura X11 (:0)
 sudo -u gamer env \
@@ -253,10 +255,21 @@ sudo -u gamer env \
     __GLX_VENDOR_LIBRARY_NAME=nvidia \
     bash -c "nohup sunshine >/var/log/sunshine.log 2>&1 &"
 
-# Neutralizar prompt interativo de apt do /usr/bin/steamdeps em imagens cacheadas
+# Neutralizar prompt interativo de apt do /usr/bin/steamdeps e garantir libs CEF/Chromium em imagens em cache
 if [ -f /usr/bin/steamdeps ]; then
     printf '#!/bin/sh\nexit 0\n' > /usr/bin/steamdeps
     chmod +x /usr/bin/steamdeps
+fi
+
+if ! ldconfig -p 2>/dev/null | grep -q "libibus-1.0.so.5"; then
+    echo "[Deps] Instalando bibliotecas CEF do steamwebhelper (libibus-1.0-5, libnss3, gtk3) em imagem antiga..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq >/dev/null 2>&1 || true
+    apt-get install -y -qq --no-install-recommends \
+        libibus-1.0-5 libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 \
+        libcups2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+        libxshmfence1 libpango-1.0-0 libcairo2 libasound2t64 libgtk-3-0t64 \
+        libxss1 libatspi2.0-0t64 >/dev/null 2>&1 || true
 fi
 
 # 5. Extrair Jogo e Saves via Streaming Pipe (ou Modo Setup Inicial)

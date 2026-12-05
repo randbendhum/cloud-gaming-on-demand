@@ -5,7 +5,6 @@ LABEL org.opencontainers.image.description="Ubuntu 24.04 + NVIDIA Vulkan/NVENC +
 
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=America/Sao_Paulo \
-    NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=all \
     DISPLAY=:0 \
     XDG_RUNTIME_DIR=/run/user/1000
@@ -77,6 +76,23 @@ RUN dpkg --add-architecture i386 && \
         libfreetype6:i386 \
         fonts-liberation \
         fonts-noto-core \
+        libibus-1.0-5 \
+        libnss3 \
+        libnspr4 \
+        libatk1.0-0t64 \
+        libatk-bridge2.0-0t64 \
+        libcups2t64 \
+        libxkbcommon0 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxfixes3 \
+        libxshmfence1 \
+        libpango-1.0-0 \
+        libcairo2 \
+        libasound2t64 \
+        libgtk-3-0t64 \
+        libxss1 \
+        libatspi2.0-0t64 \
         zenity && \
     rm -rf /var/lib/apt/lists/*
 

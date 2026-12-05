@@ -19,7 +19,8 @@ if [ -f /run/cloud-gaming.env ]; then
     source /run/cloud-gaming.env
 fi
 
-RCLONE_CFG="${RCLONE_CFG:-/dev/shm/rclone.conf}"
+RCLONE_CFG="${RCLONE_CFG:-/run/rclone.conf}"
+[ -f "${RCLONE_CFG}" ] || RCLONE_CFG="/dev/shm/rclone.conf"
 RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive:cloud-gaming}"
 STEAMAPPS_DIR="/home/gamer/.local/share/Steam/steamapps"
 

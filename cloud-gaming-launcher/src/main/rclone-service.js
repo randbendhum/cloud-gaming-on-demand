@@ -143,7 +143,7 @@ async function checkCloudAuthState(cfg = loadConfig()) {
     const files = stdout.split(/\r?\n/).map((s) => s.trim());
     return {
       rcloneReady: true,
-      sunshinePaired: files.includes('sunshine_state.json'),
+      sunshinePaired: files.includes('sunshine_auth.tar.zst'),
       steamLogged: files.includes('steam_auth.tar.zst'),
     };
   } catch {
