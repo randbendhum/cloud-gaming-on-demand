@@ -165,8 +165,13 @@ test('bloqueia hosts com firewall restritivo (CN/RU) e prioriza menor ping (Bras
   assert.equal(isBlockedGeolocation('Texas, US'), false);
   assert.equal(isBlockedGeolocation('Sao Paulo, BR'), false);
 
-  assert.ok(getGeoLatencyBonus('Sao Paulo, BR') > getGeoLatencyBonus('Texas, US'));
-  assert.ok(getGeoLatencyBonus('Texas, US') > getGeoLatencyBonus('Sweden, SE'));
+  assert.ok(getGeoLatencyBonus('Sao Paulo, BR') > getGeoLatencyBonus('Florida, US'));
+  assert.ok(getGeoLatencyBonus('Florida, US') > getGeoLatencyBonus('Texas, US'));
+  assert.ok(getGeoLatencyBonus('Texas, US') > getGeoLatencyBonus('Illinois, US'));
+  assert.ok(getGeoLatencyBonus('Illinois, US') > getGeoLatencyBonus('Sweden, SE'));
+  assert.ok(getGeoLatencyBonus('Florida, US') > getGeoLatencyBonus('Oregon, US'));
+  assert.ok(getGeoLatencyBonus('Oregon, US') < 0, 'Costa Oeste dos EUA deve sofrer penalidade de ping (>210ms)');
+  assert.ok(getGeoLatencyBonus('British Columbia, CA') < 0, 'Costa Oeste do Canada deve sofrer penalidade de ping');
   assert.ok(getGeoLatencyBonus('Sweden, SE') > getGeoLatencyBonus('Vietnam, VN'));
 
   const geoOffers = [

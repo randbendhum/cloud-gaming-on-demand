@@ -57,6 +57,7 @@ const TEXT_CFG_KEYS = [
   'DOCKER_IMAGE',
   'RCLONE_REMOTE',
   'MAX_DPH_USD',
+  'STREAM_ENGINE',
   'STREAM_RESOLUTION',
   'STREAM_FPS',
   'STREAM_BITRATE_KBPS',
@@ -84,6 +85,11 @@ async function loadSettingsIntoForm() {
 
   document.getElementById('quickKvmToggle').checked =
     String(currentConfig.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
+
+  const quickEngine = document.getElementById('quickEngineSelect');
+  if (quickEngine) {
+    quickEngine.value = currentConfig.STREAM_ENGINE || 'steam_link';
+  }
 
   const maxDph = Number(currentConfig.MAX_DPH_USD || 0.10).toFixed(2).replace('.', ',');
   document.getElementById('budgetPill').textContent = `Teto: US$ ${maxDph}/h`;
@@ -176,7 +182,13 @@ async function refreshDiagnostics() {
           : (diag.rcloneConfPath ? `Config: ${diag.rcloneConfPath}` : 'Falta executar: rclone config'),
       },
       {
-        title: 'Moonlight Client (Streaming)',
+        title: 'Steam Link (UDP Valve SDR)',
+        ok: Boolean(diag.executables.steamLinkBin),
+        warn: !diag.executables.steamLinkBin,
+        detail: diag.executables.steamLinkBin || 'Baixado automaticamente na 1ª conexão (portátil sem UAC)',
+      },
+      {
+        title: 'Moonlight Client (UDP Direto)',
         ok: Boolean(diag.executables.moonlightBin),
         detail: diag.executables.moonlightBin || 'Pendente: winget install MoonlightGameStreamingProject.Moonlight',
       },
@@ -380,13 +392,17 @@ function renderSessionDock(state) {
     b.disabled = !['idle', 'error'].includes(sessionState.phase);
   });
 
+  const streamingLabel = sessionState.streamEngine === 'moonlight'
+    ? 'EM TRANSMISSÃO (MOONLIGHT UDP)'
+    : 'EM TRANSMISSÃO (STEAM REMOTE PLAY)';
+
   const phaseLabels = {
-    searching: 'BUSCANDO GPU RTX',
+    searching: 'BUSCANDO GPU MENOR PING',
     provisioning: 'ALOCANDO VAST.AI',
-    tailscale: 'CONECTANDO TAILSCALE',
+    tailscale: 'CONECTANDO REDE UDP',
     booting: 'PREPARANDO JOGO',
     setup_ready: 'MODO PAREAMENTO PRONTO',
-    streaming: 'EM TRANSMISSÃO (MOONLIGHT)',
+    streaming: streamingLabel,
     stopping: 'ENCERRANDO & BACKUP',
     error: 'FALHA NA SESSÃO',
   };
@@ -446,6 +462,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   document.querySelectorAll('[data-goto-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.gotoTab));
+  });
+
+  // Seletor rapido de Motor de Transmissao na barra lateral
+  document.getElementById('quickEngineSelect').addEventListener('change', async (e) => {
+    const val = e.target.value;
+    await api.saveConfig({ STREAM_ENGINE: val });
+    const cfgEl = document.getElementById('cfg_STREAM_ENGINE');
+    if (cfgEl) cfgEl.value = val;
+    const names = {
+      steam_link: 'Steam Remote Play (Steam Link — UDP Valve SDR)',
+      moonlight: 'Moonlight (UDP Direto P1 Ultra-Low-Latency)',
+      steam_native: 'Steam.exe Nativo (Mesma Conta)',
+    };
+    showToast(`Motor alterado para: ${names[val] || val}`);
   });
 
   // Toggle rapido KVM na barra lateral salva imediatamente na config
@@ -546,7 +576,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btnSetupOpenDesktop').addEventListener('click', async () => {
     try {
       await api.setupOpenDesktop();
-      showToast('Abrindo área de trabalho remota no Moonlight. Faça login na Steam e marque "Lembrar de mim".');
+      showToast('Abrindo área de trabalho remota. Escaneie o QR Code na janela da Steam!');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btnSetupPairSteamLink').addEventListener('click', async () => {
+    try {
+      await api.setupPairSteamLink();
+      showToast('Steam Link aberto! Clique em "Pair Steam Link" na Steam remota e digite o PIN de 4 dígitos.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     }

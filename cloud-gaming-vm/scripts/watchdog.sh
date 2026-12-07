@@ -23,8 +23,16 @@ is_client_connected() {
         true
     fi
 
-    if ss -tn state established '( sport = :48010 or sport = :47984 or sport = :47989 or sport = :47990 )' | tail -n +2 | grep -q .; then
+    if ss -tn state established '( sport = :48010 or sport = :47984 or sport = :47989 or sport = :47990 or sport = :27036 )' | tail -n +2 | grep -q .; then
         return 0
+    fi
+
+    # 1b. Verifica sessao ativa do Steam Remote Play / Steam Link nos logs da Steam
+    if [ -f /home/gamer/.local/share/Steam/logs/streaming_log.txt ]; then
+        LAST_SR=$(grep -E "StartStreamingSession|StopStreamingSession|Starting streaming|Stopping streaming" /home/gamer/.local/share/Steam/logs/streaming_log.txt 2>/dev/null | tail -n 1 || true)
+        if echo "${LAST_SR}" | grep -qiE "StartStreamingSession|Starting streaming"; then
+            return 0
+        fi
     fi
 
     # 2. Verifica nos logs do Sunshine se o ultimo evento de sessao foi CLIENT CONNECTED sem CLIENT DISCONNECTED posterior

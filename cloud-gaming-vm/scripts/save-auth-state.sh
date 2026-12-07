@@ -55,6 +55,12 @@ sleep 1
 GE_NAME=$(ls -1 /home/gamer/.steam/root/compatibilitytools.d/ 2>/dev/null | grep -i "^GE-Proton" | head -n 1 || true)
 echo "[SaveState] Camada Proton detectada: ${GE_NAME:-padrao}"
 
+# Salvar machine-id fixo dentro de config/ para manter o mesmo Host ClientID no Steam Link (--autoconnect)
+if [ -s /etc/machine-id ] && [ -d "/home/gamer/.local/share/Steam/config" ]; then
+    cp -f /etc/machine-id /home/gamer/.local/share/Steam/config/cloudrig_machine_id
+    chown gamer:gamer /home/gamer/.local/share/Steam/config/cloudrig_machine_id
+fi
+
 AUTH_PATHS=()
 [ -d "/home/gamer/.local/share/Steam/config" ] && AUTH_PATHS+=(".local/share/Steam/config")
 [ -d "/home/gamer/.local/share/Steam/userdata" ] && AUTH_PATHS+=(".local/share/Steam/userdata")

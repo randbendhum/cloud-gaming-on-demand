@@ -180,6 +180,6 @@ RUN chmod +x /opt/cloud-gaming/scripts/*.sh && \
     cp /opt/cloud-gaming/config/pulse-default.pa /home/gamer/.config/pulse/default.pa && \
     chown -R gamer:gamer /home/gamer/.config
 
-EXPOSE 22 47984 47989 47990 48010
+EXPOSE 22 41641/udp 27031/udp 27036/udp 27036/tcp 47984 47989 47990 48010
 
 ENTRYPOINT ["/opt/cloud-gaming/scripts/entrypoint.sh"]

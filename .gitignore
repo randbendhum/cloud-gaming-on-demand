@@ -13,6 +13,7 @@ steam_auth.tar.zst
 
 # Dependências e builds
 node_modules/
+.tools/
 dist/
 out/
 release/

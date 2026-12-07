@@ -14,6 +14,7 @@ const { getCatalog, checkCloudAuthState, resolveRcloneConfigPath } = require('./
 const { getTailscaleStatus } = require('./tailscale-service');
 const { listInstalledSteamGames, packAndUploadSteamGame } = require('./game-packer');
 const { SessionManager } = require('./session-manager');
+const { ensurePortableSteamLink } = require('./steam-remote-service');
 
 const isSmokeTest = process.argv.includes('--smoke-test');
 const screenshotFlagIdx = process.argv.indexOf('--screenshots-dir');
@@ -218,7 +219,9 @@ function registerIpcHandlers() {
 
   ipcMain.handle('setup:auto-pair', () => sessionManager.runAutoPairInSetup());
   ipcMain.handle('setup:open-desktop', () => sessionManager.openDesktopInSetup());
+  ipcMain.handle('setup:pair-steamlink', () => sessionManager.openSteamLinkInSetup());
   ipcMain.handle('setup:save-state', () => sessionManager.saveAuthStateAndDestroy());
+  ipcMain.handle('steamlink:ensure', () => ensurePortableSteamLink(loadConfig()));
 
   ipcMain.handle('vast:destroy-orphan', async (_e, instanceId) => {
     const cfg = loadConfig();

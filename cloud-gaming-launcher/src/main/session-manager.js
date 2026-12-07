@@ -10,6 +10,11 @@ const { getRcloneConfigBase64, syncVmScriptsToDrive } = require('./rclone-servic
 const { findPeerIpByHostname } = require('./tailscale-service');
 const { runRemoteSshCommand, readRemoteBootStatus } = require('./ssh-service');
 const { checkSunshineReady, autoPairMoonlight, launchMoonlightStream } = require('./moonlight-service');
+const {
+  launchSteamRemotePlay,
+  openSteamLinkForPairing,
+  closeExistingSteamLinkIfAny,
+} = require('./steam-remote-service');
 
 const FAILED_MACHINES_PATH = path.join(LAUNCHER_ROOT, '.keys', 'failed-machines.json');
 const FAILED_MACHINE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -65,6 +70,7 @@ class SessionManager extends EventEmitter {
       message: 'Pronto para iniciar uma sessão.',
       error: null,
       setupMode: false,
+      streamEngine: 'steam_link',
       game: null,
       offer: null,
       instanceId: null,
@@ -147,6 +153,7 @@ class SessionManager extends EventEmitter {
     const vast = new VastApiClient(cfg.VAST_API_KEY);
     const maxDph = Number(cfg.MAX_DPH_USD || 0.10);
     const usdToBrl = Number(cfg.USD_TO_BRL || 5.85);
+    const streamEngine = String(cfg.STREAM_ENGINE || 'steam_link').toLowerCase();
     const requireKvm = overrideKvm !== null
       ? Boolean(overrideKvm)
       : String(cfg.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
@@ -160,9 +167,10 @@ class SessionManager extends EventEmitter {
         phase: 'searching',
         percent: 8,
         setupMode,
+        streamEngine,
         game,
         tailscaleHostname,
-        message: `Buscando melhor GPU RTX disponível até US$ ${maxDph.toFixed(2)}/h (${requiredDiskGb} GB NVMe)...`,
+        message: `Buscando GPU RTX de menor ping (Brasil/Miami/Costa Leste) até US$ ${maxDph.toFixed(2)}/h (${requiredDiskGb} GB NVMe)...`,
       });
 
       // Prepara credenciais SSH e rclone antes de alugar a maquina (evita gastar segundos cobrados)
@@ -225,10 +233,15 @@ class SessionManager extends EventEmitter {
         });
 
         const envVars = {
+          '-p 41641:41641/udp': '1',
+          '-p 27031:27031/udp': '1',
+          '-p 27036:27036/udp': '1',
+          '-p 27036:27036/tcp': '1',
           AUTO_RUN_ONSTART: '0',
           NVIDIA_DRIVER_CAPABILITIES: 'all',
           GAME_APPID: setupMode ? '' : String(game.appid),
           SETUP_MODE: setupMode ? '1' : '0',
+          STREAM_ENGINE: streamEngine,
           BIG_PICTURE: String(cfg.BIG_PICTURE_MODE || 'true').toLowerCase() === 'true' ? '1' : '0',
           TAILSCALE_AUTH_KEY: cfg.TAILSCALE_AUTH_KEY,
           TAILSCALE_HOSTNAME: attemptHostname,
@@ -347,8 +360,13 @@ class SessionManager extends EventEmitter {
         }
 
         if (bootStatus?.ready === true) {
-          const httpsOk = await checkSunshineReady(tailscaleIp, 47989);
-          if (httpsOk) {
+          if (setupMode || streamEngine === 'moonlight') {
+            const httpsOk = await checkSunshineReady(tailscaleIp, 47989);
+            if (httpsOk) {
+              vmReady = true;
+              break;
+            }
+          } else {
             vmReady = true;
             break;
           }
@@ -367,38 +385,72 @@ class SessionManager extends EventEmitter {
           phase: 'setup_ready',
           percent: 100,
           message:
-            `VM de Pareamento pronta em ${tailscaleIp}! Clique em "1. Parear Moonlight Automaticamente", ` +
-            'depois abra a área de trabalho para logar na Steam e clique em "3. Salvar Estado e Destruir VM".',
+            `VM de Pareamento pronta em ${tailscaleIp}! Siga os botões 1 → 2 → 2b (Steam Link) → 3 abaixo para salvar o Zero-Login e Zero-PIN.`,
         });
         return this.getState();
       }
 
-      this._emitUpdate({
-        phase: 'streaming',
-        percent: 100,
-        message: `Jogo pronto em ${bestOffer.gpu_name}! Transmitindo via Moonlight (${tailscaleIp})...`,
-      });
+      if (streamEngine === 'moonlight') {
+        this._emitUpdate({
+          phase: 'streaming',
+          percent: 100,
+          message: `Jogo pronto em ${bestOffer.gpu_name}! Transmitindo via Moonlight UDP Direto (${tailscaleIp})...`,
+        });
 
-      const moonlightChild = launchMoonlightStream({
-        hostIp: tailscaleIp,
-        appName: 'Steam',
-        cfg,
-      });
-      this._moonlightProc = moonlightChild;
+        const moonlightChild = launchMoonlightStream({
+          hostIp: tailscaleIp,
+          appName: 'Steam',
+          cfg,
+        });
+        this._moonlightProc = moonlightChild;
 
-      moonlightChild.on('close', () => {
-        this._moonlightProc = null;
-        // Se a sessao ainda estiver em streaming (usuario fechou o Moonlight), dispara backup e destruicao
-        if (this.state.phase === 'streaming') {
-          this.stopSession({ saveProgress: true }).catch((err) => {
-            this._emitUpdate({
-              phase: 'error',
-              error: err.message,
-              message: `Erro ao encerrar após fechar Moonlight: ${err.message}`,
+        moonlightChild.on('close', () => {
+          this._moonlightProc = null;
+          if (this.state.phase === 'streaming') {
+            this.stopSession({ saveProgress: true }).catch((err) => {
+              this._emitUpdate({
+                phase: 'error',
+                error: err.message,
+                message: `Erro ao encerrar após fechar Moonlight: ${err.message}`,
+              });
             });
+          }
+        });
+      } else {
+        const engineLabel = streamEngine === 'steam_native' ? 'Steam Remote Play Nativo' : 'Steam Link (UDP Valve SDR)';
+        this._emitUpdate({
+          phase: 'streaming',
+          percent: 100,
+          message: `Jogo pronto em ${bestOffer.gpu_name}! Iniciando automaticamente via ${engineLabel}...`,
+        });
+
+        const { child, autoDestroyOnExit, mode } = await launchSteamRemotePlay({
+          appId: game.appid,
+          cfg,
+        });
+        this._moonlightProc = child;
+
+        if (!autoDestroyOnExit) {
+          this._emitUpdate({
+            message:
+              `Transmissão iniciada na sua Steam local (${bestOffer.gpu_name})! Quando terminar de jogar, ` +
+              'clique em "Desconectar (Salvar Saves & Destruir VM)".',
+          });
+        } else if (child) {
+          child.on('close', () => {
+            this._moonlightProc = null;
+            if (this.state.phase === 'streaming') {
+              this.stopSession({ saveProgress: true }).catch((err) => {
+                this._emitUpdate({
+                  phase: 'error',
+                  error: err.message,
+                  message: `Erro ao encerrar após fechar ${mode}: ${err.message}`,
+                });
+              });
+            }
           });
         }
-      });
+      }
 
       return this.getState();
     } catch (err) {
@@ -450,6 +502,22 @@ class SessionManager extends EventEmitter {
     return { ok: true };
   }
 
+  async openSteamLinkInSetup() {
+    if (!this.state.tailscaleIp) {
+      throw new Error('Nenhuma VM ativa conectada via Tailscale.');
+    }
+    const cfg = loadConfig();
+    await openSteamLinkForPairing({
+      tailscaleIp: this.state.tailscaleIp,
+      cfg,
+    });
+    this._emitUpdate({
+      message:
+        'Steam Link aberto! Na janela remota da Steam (Remote Play -> Pair Steam Link), digite o PIN de 4 dígitos exibido no Steam Link e depois clique em "3. Salvar Estado".',
+    });
+    return { ok: true };
+  }
+
   async saveAuthStateAndDestroy() {
     if (!this.state.tailscaleIp || !this.state.instanceId) {
       throw new Error('Nenhuma VM de pareamento ativa.');
@@ -457,9 +525,11 @@ class SessionManager extends EventEmitter {
     this._emitUpdate({
       phase: 'stopping',
       percent: 60,
-      message: 'Salvando sunshine_state.json (Zero-PIN) e sessão da Steam (Zero-Login) no Google Drive...',
+      message: 'Salvando sessão Steam + autorização Steam Link e certificados Sunshine no Google Drive...',
     });
 
+    closeExistingSteamLinkIfAny();
+    closeExistingSteamLinkIfAny();
     if (this._moonlightProc) {
       try { this._moonlightProc.kill(); } catch { /* ignore */ }
       this._moonlightProc = null;
@@ -485,6 +555,7 @@ class SessionManager extends EventEmitter {
     const tailscaleIp = this.state.tailscaleIp;
     const cfg = loadConfig();
 
+    closeExistingSteamLinkIfAny();
     if (this._moonlightProc) {
       try { this._moonlightProc.kill(); } catch { /* ignore */ }
       this._moonlightProc = null;

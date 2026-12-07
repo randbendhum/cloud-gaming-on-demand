@@ -27,7 +27,14 @@ const RTX_GAMING_SCORE_RULES = [
   { pattern: /\bRTX\s*3070\b/i, score: 57, series: 30 },
   { pattern: /\bRTX\s*4060\b/i, score: 53, series: 40 },
   { pattern: /\bRTX\s*3060\s*TI\b/i, score: 52, series: 30 },
+  { pattern: /\bRTX\s*2080\s*TI\b/i, score: 56, series: 20 },
+  { pattern: /\bRTX\s*2080\s*SUPER\b/i, score: 51, series: 20 },
+  { pattern: /\bRTX\s*2080\b/i, score: 49, series: 20 },
   { pattern: /\bRTX\s*3060\b/i, score: 45, series: 30 },
+  { pattern: /\bRTX\s*2070\s*(?:SUPER|S)\b/i, score: 46, series: 20 },
+  { pattern: /\bRTX\s*2070\b/i, score: 42, series: 20 },
+  { pattern: /\bRTX\s*2060\s*(?:SUPER|S)\b/i, score: 41, series: 20 },
+  { pattern: /\bRTX\s*2060\b/i, score: 38, series: 20 },
   // Placas profissionais Ada/Ampere com NVENC completo (ótimos achados baratos na Vast.ai!)
   { pattern: /\bRTX\s*6000\s*ADA\b/i, score: 92, series: 40 },
   { pattern: /\bRTX\s*5000\s*ADA\b/i, score: 82, series: 40 },
@@ -54,15 +61,20 @@ function parseDriverMajorVersion(driverVersion) {
 // Paises onde o firewall nacional bloqueia ou degrada severamente ghcr.io (GitHub) e Google Drive (rclone)
 const BLOCKED_COUNTRIES = new Set(['CN', 'RU', 'IR', 'BY', 'KP']);
 
-const SOUTH_AMERICA_COUNTRIES = new Set(['BR', 'AR', 'CL', 'UY', 'PY', 'CO', 'PE', 'EC']);
-const NORTH_AMERICA_COUNTRIES = new Set(['US', 'CA', 'MX', 'PA', 'CR', 'PR', 'DO']);
+const SOUTH_AMERICA_COUNTRIES = new Set(['AR', 'CL', 'UY', 'PY', 'CO', 'PE', 'EC']);
+const CENTRAL_CARIBBEAN_COUNTRIES = new Set(['PA', 'CR', 'PR', 'DO', 'MX']);
+const IBERIA_ELLALINK_COUNTRIES = new Set(['PT', 'ES']);
 const EUROPE_COUNTRIES = new Set([
-  'GB', 'NL', 'DE', 'FR', 'ES', 'PT', 'IT', 'BE', 'CH', 'AT',
+  'GB', 'NL', 'DE', 'FR', 'IT', 'BE', 'CH', 'AT',
   'SE', 'NO', 'FI', 'DK', 'IE', 'PL', 'CZ', 'RO', 'HU',
 ]);
 const HIGH_PING_ASIA_OCEANIA = new Set([
   'VN', 'TW', 'JP', 'KR', 'SG', 'IN', 'AU', 'NZ', 'TH', 'ID', 'MY', 'PH', 'HK', 'PK', 'KZ',
 ]);
+
+const US_FLORIDA_MIAMI_RE = /\b(florida|miami|boca raton|tampa|orlando|jacksonville|fort lauderdale)\b/i;
+const US_EAST_SOUTH_RE = /\b(new york|new jersey|virginia|ashburn|georgia|atlanta|north carolina|south carolina|maryland|pennsylvania|delaware|connecticut|massachusetts|district of columbia|texas|dallas|houston|austin|louisiana|alabama|tennessee)\b/i;
+const US_CA_WEST_MOUNTAIN_RE = /\b(california|oregon|washington|nevada|utah|arizona|idaho|montana|wyoming|colorado|new mexico|alaska|hawaii|british columbia|alberta|saskatchewan|manitoba)\b/i;
 
 function extractCountryCode(geolocation) {
   if (!geolocation) return '';
@@ -81,15 +93,29 @@ function isBlockedGeolocation(geolocation) {
 }
 
 /**
- * Bonus de latencia geografica pensando em streaming em tempo real a partir do Brasil.
+ * Bonus de latencia geografica calibrado por rotas de cabos submarinos a partir do Brasil (Monet/Seabras-1/EllaLink).
+ * Evita alocar GPUs na Costa Oeste dos EUA/Canada (>210ms) quando ha placas no Brasil, Miami (~105ms) ou Costa Leste (~120ms).
  */
 function getGeoLatencyBonus(geolocation) {
-  const cc = extractCountryCode(geolocation);
+  const raw = String(geolocation || '');
+  const cc = extractCountryCode(raw);
   if (!cc) return 0;
-  if (SOUTH_AMERICA_COUNTRIES.has(cc)) return 28;
-  if (NORTH_AMERICA_COUNTRIES.has(cc)) return 16;
-  if (EUROPE_COUNTRIES.has(cc)) return 4;
-  if (HIGH_PING_ASIA_OCEANIA.has(cc)) return -15;
+
+  if (cc === 'BR') return 52;
+  if (SOUTH_AMERICA_COUNTRIES.has(cc)) return 44;
+
+  if (cc === 'US' || cc === 'CA') {
+    if (US_CA_WEST_MOUNTAIN_RE.test(raw)) return -14;
+    if (US_FLORIDA_MIAMI_RE.test(raw)) return 34;
+    if (US_EAST_SOUTH_RE.test(raw)) return 25;
+    return 12; // Meio-Oeste EUA / Quebec & Ontario (Leste do Canada)
+  }
+
+  if (CENTRAL_CARIBBEAN_COUNTRIES.has(cc)) return 24;
+  // ISPs brasileiros roteiam Europa via EUA -> Transatlantico (~240-315ms), portanto penalizamos frente as Americas
+  if (IBERIA_ELLALINK_COUNTRIES.has(cc)) return -15;
+  if (EUROPE_COUNTRIES.has(cc)) return -16;
+  if (HIGH_PING_ASIA_OCEANIA.has(cc)) return -28;
   return 0;
 }
 
@@ -141,6 +167,7 @@ function filterAndRankOffers(offers, options = {}) {
     minInetUp = 100,
     minDiskBw = 1000,
     maxInetCostPerGb = 0.01,
+    minDirectPorts = 4,
     requireKvm = false,
     excludedMachineIds = null,
   } = options;
@@ -162,6 +189,7 @@ function filterAndRankOffers(offers, options = {}) {
     if (Number(offer.inet_down ?? 0) < minInetDown) continue;
     if (Number(offer.inet_up ?? 0) < minInetUp) continue;
     if (Number(offer.disk_bw ?? 0) < minDiskBw) continue;
+    if (offer.direct_port_count != null && Number(offer.direct_port_count) < minDirectPorts) continue;
 
     // Custo de trafego de saida (streaming de video) ate US$ 0,01/GB
     const upCost = Number(offer.inet_up_cost ?? 0);
@@ -265,6 +293,7 @@ class VastApiClient {
       disk_bw: { gte: 1000 },
       inet_up_cost: { lte: 0.01 },
       inet_down_cost: { lte: 0.01 },
+      direct_port_count: { gte: 4 },
       dph_total: { lte: Number((maxDph * 1.15).toFixed(3)) }, // margem na busca inicial; filtro exato pos-calculo de disco
       order: [['dph_total', 'asc']],
       limit: 120,

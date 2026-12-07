@@ -128,6 +128,33 @@ code, pre {
   gap: 10px;
 }
 
+.quick-select-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.quick-select-box label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.quick-select-box select {
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
 .quick-toggle {
   display: flex;
   align-items: center;

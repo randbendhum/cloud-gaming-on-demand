@@ -18,7 +18,9 @@ contextBridge.exposeInMainWorld('cloudGaming', {
 
   setupAutoPair: () => ipcRenderer.invoke('setup:auto-pair'),
   setupOpenDesktop: () => ipcRenderer.invoke('setup:open-desktop'),
+  setupPairSteamLink: () => ipcRenderer.invoke('setup:pair-steamlink'),
   setupSaveState: () => ipcRenderer.invoke('setup:save-state'),
+  ensureSteamLink: () => ipcRenderer.invoke('steamlink:ensure'),
 
   destroyOrphanInstance: (instanceId) => ipcRenderer.invoke('vast:destroy-orphan', instanceId),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),

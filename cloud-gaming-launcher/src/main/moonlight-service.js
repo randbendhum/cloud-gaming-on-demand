@@ -275,8 +275,11 @@ function launchMoonlightStream({ hostIp, appName = 'Steam', cfg = loadConfig() }
   args.push('--fps', fps);
   args.push('--bitrate', bitrate);
   args.push('--display-mode', fullscreen ? 'fullscreen' : 'windowed');
+  args.push('--no-vsync');
+  args.push('--no-frame-pacing');
+  args.push('--game-optimization');
+  args.push('--no-absolute-mouse');
   if (appName === 'Desktop') {
-    args.push('--absolute-mouse');
     args.push('--no-quit-after');
   } else {
     args.push('--quit-after');

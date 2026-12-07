@@ -57,6 +57,7 @@ RESOLVED_CONTAINER_ID="${CONTAINER_ID:-${_VAST_LBL#C.}}"
     printf 'export TAILSCALE_HOSTNAME=%q\n' "${TAILSCALE_HOSTNAME:-cloud-rig}"
     printf 'export STREAM_RES=%q\n' "${STREAM_RES:-1920x1080}"
     printf 'export STREAM_FPS=%q\n' "${STREAM_FPS:-60}"
+    printf 'export STREAM_ENGINE=%q\n' "${STREAM_ENGINE:-steam_link}"
     printf 'export IDLE_TIMEOUT_MINUTES=%q\n' "${IDLE_TIMEOUT_MINUTES:-15}"
     printf 'export BOOT_GRACE_MINUTES=%q\n' "${BOOT_GRACE_MINUTES:-25}"
     printf 'export CONTAINER_ID=%q\n' "${RESOLVED_CONTAINER_ID}"
@@ -98,11 +99,11 @@ rm -f /var/run/tailscale/tailscaled.sock
 # em conteineres Docker padrao da Vast.ai (/dev/net/tun existe mas sem CAP_NET_ADMIN), usa userspace-networking!
 if [ -c /dev/net/tun ] && ip tuntap add mode tun dev tsprobe0 2>/dev/null; then
     ip link del tsprobe0 2>/dev/null || true
-    echo "[Tailscale] Kernel TUN + CAP_NET_ADMIN confirmados -> modo kernel WireGuard."
-    nohup tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
+    echo "[Tailscale] Kernel TUN + CAP_NET_ADMIN confirmados -> modo kernel WireGuard (porta UDP 41641)."
+    nohup tailscaled --port=41641 --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
 else
-    echo "[Tailscale] Sem CAP_NET_ADMIN para TUN -> usando --tun=userspace-networking (100% compativel com Docker Vast.ai)."
-    nohup tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
+    echo "[Tailscale] Sem CAP_NET_ADMIN para TUN -> usando --tun=userspace-networking --port=41641 (UDP P2P direto via porta mapeada Vast.ai)."
+    nohup tailscaled --tun=userspace-networking --port=41641 --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
 fi
 
 for _ in $(seq 1 25); do
@@ -116,7 +117,7 @@ done
 if ! pgrep -x tailscaled >/dev/null 2>&1; then
     echo "[Tailscale] Reiniciando tailscaled forcadamente em --tun=userspace-networking..."
     rm -f /var/run/tailscale/tailscaled.sock
-    nohup tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
+    nohup tailscaled --tun=userspace-networking --port=41641 --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &
     sleep 3
 fi
 
@@ -175,6 +176,26 @@ if echo "${STATE_LIST}" | grep -qx "steam_auth.tar.zst"; then
         | tar --zstd -xf - -C /home/gamer/ || echo "[Aviso] Falha parcial ao extrair steam_auth.tar.zst"
 fi
 
+# Preservar machine-id fixo entre VMs efemeras para que o Steam Link (--autoconnect) reconheca sempre o mesmo Host ClientID!
+mkdir -p /home/gamer/.local/share/Steam/config /var/lib/dbus
+if [ -s /home/gamer/.local/share/Steam/config/cloudrig_machine_id ]; then
+    cp -f /home/gamer/.local/share/Steam/config/cloudrig_machine_id /etc/machine-id
+    cp -f /home/gamer/.local/share/Steam/config/cloudrig_machine_id /var/lib/dbus/machine-id
+    chmod 444 /etc/machine-id /var/lib/dbus/machine-id 2>/dev/null || true
+    echo "[Auth] machine-id persistente restaurado (ClientID fixo para Steam Remote Play / Steam Link)."
+else
+    dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || true
+    [ -s /etc/machine-id ] && cp -f /etc/machine-id /home/gamer/.local/share/Steam/config/cloudrig_machine_id || true
+    [ -s /etc/machine-id ] && cp -f /etc/machine-id /var/lib/dbus/machine-id || true
+fi
+
+# Garantir Remote Play e Hardware Encoding NVIDIA (NVENC) habilitados nos perfis da Steam
+for lcfg in /home/gamer/.local/share/Steam/userdata/*/config/localconfig.vdf; do
+    [ -f "$lcfg" ] || continue
+    sed -i 's/"EnableStreaming"\s*"0"/"EnableStreaming"\t\t"1"/g' "$lcfg" 2>/dev/null || true
+    sed -i 's/"EnableHardwareEncodingNVIDIA"\s*"0"/"EnableHardwareEncodingNVIDIA"\t\t"1"/g' "$lcfg" 2>/dev/null || true
+done
+
 chown -R gamer:gamer /home/gamer/.config /home/gamer/.local /home/gamer/.steam
 
 # 4. Iniciar Xorg Headless, Openbox, PulseAudio e Permissoes de Input
@@ -232,9 +253,15 @@ fi
 sudo -u gamer env DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 bash -c "pulseaudio --start --exit-idle-time=-1 && pactl set-default-sink sink-sunshine-stereo || true"
 sudo -u gamer env DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 bash -c "nohup openbox >/tmp/openbox.log 2>&1 &"
 
-# Limpar opcoes antigas do sunshine.conf caso imagem anterior ainda esteja em cache
-sed -i '/^channels\s*=/d' /home/gamer/.config/sunshine/sunshine.conf 2>/dev/null || true
-sed -i '/^encoder\s*=/d' /home/gamer/.config/sunshine/sunshine.conf 2>/dev/null || true
+# Limpar opcoes antigas e aplicar tuning Ultra-Low-Latency (P1 Single-Pass Zero-Delay) no sunshine.conf
+sed -i '/^channels\s*=/d; /^encoder\s*=/d; /^nvenc_twopass\s*=/d; /^nvenc_spatial_aq\s*=/d; /^nvenc_realtime_hags\s*=/d; /^fec_percentage\s*=/d' /home/gamer/.config/sunshine/sunshine.conf 2>/dev/null || true
+cat >> /home/gamer/.config/sunshine/sunshine.conf << 'SUN_EOF'
+nvenc_twopass = disabled
+nvenc_spatial_aq = disabled
+nvenc_realtime_hags = enabled
+fec_percentage = 10
+SUN_EOF
+chown gamer:gamer /home/gamer/.config/sunshine/sunshine.conf
 
 # Garantir arquivo de log gravavel pelo usuario gamer e credenciais da Web UI do Sunshine
 touch /var/log/sunshine.log
@@ -328,8 +355,20 @@ for _ in $(seq 1 30); do
     sleep 1
 done
 
+# Quando o motor selecionado for Steam Remote Play / Steam Link em partida real, aguarda o listener UDP 27036 da Steam subir (Zero-Login concluido!)
+if [ "${SETUP_MODE}" != "1" ] && { [ "${STREAM_ENGINE:-}" = "steam_link" ] || [ "${STREAM_ENGINE:-}" = "steam_native" ]; }; then
+    write_status "launch_steam" 96 "Aguardando servidor Steam Remote Play (UDP 27036 / Valve SDR) ficar online..." false
+    for _ in $(seq 1 45); do
+        if ss -uln 2>/dev/null | grep -q ':27036\b'; then
+            echo "[SteamRemotePlay] Porta UDP 27036 ativa — host pronto para autoconnect!"
+            break
+        fi
+        sleep 1
+    done
+fi
+
 # 6. Ativar Watchdog Anti-Esquecimento em segundo plano e liberar conexao
 nohup /opt/cloud-gaming/scripts/watchdog.sh >/var/log/cloud-gaming-watchdog.log 2>&1 &
 
-write_status "ready" 100 "Servidor pronto! Iniciando transmissao no Moonlight..." true
+write_status "ready" 100 "Servidor pronto! Iniciando transmissao automatica..." true
 echo "[Boot] Inicializacao concluida com sucesso!"

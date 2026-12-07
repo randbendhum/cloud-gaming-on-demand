@@ -35,6 +35,14 @@
       </nav>
 
       <div class="sidebar-footer">
+        <div class="quick-select-box">
+          <label for="quickEngineSelect">🚀 Motor de Transmissão</label>
+          <select id="quickEngineSelect">
+            <option value="steam_link">Steam Remote Play (Steam Link)</option>
+            <option value="moonlight">Moonlight (UDP Direto P1)</option>
+            <option value="steam_native">Steam.exe Nativo</option>
+          </select>
+        </div>
         <div class="quick-toggle">
           <label for="quickKvmToggle">
             <span>Modo Controle KVM</span>
@@ -106,8 +114,9 @@
 
         <!-- Controles especificos do Modo Pareamento Inicial (Fase 2) -->
         <div class="setup-wizard-bar hidden" id="setupWizardBar">
-          <button class="btn btn-primary" id="btnSetupAutoPair">1. Parear Moonlight Automaticamente (Zero-PIN)</button>
-          <button class="btn btn-secondary" id="btnSetupOpenDesktop">2. Abrir Desktop (Fazer Login Steam)</button>
+          <button class="btn btn-primary" id="btnSetupAutoPair">1. Parear Moonlight (Zero-PIN)</button>
+          <button class="btn btn-secondary" id="btnSetupOpenDesktop">2. Abrir Desktop (Login Steam QR)</button>
+          <button class="btn btn-primary" id="btnSetupPairSteamLink">2b. Parear Steam Link (PIN 4 dígitos)</button>
           <button class="btn btn-success" id="btnSetupSaveState">3. Salvar Estado no Drive &amp; Destruir VM</button>
         </div>
 
@@ -181,16 +190,16 @@
         <div class="diag-grid" id="diagChecklist"></div>
 
         <div class="card setup-card">
-          <h3>🔑 Fase 2: Pareamento Único Zero-PIN (Sunshine) + Zero-Login (Steam)</h3>
+          <h3>🔑 Fase 2: Pareamento Único (Steam Remote Play + Zero-Login + Zero-PIN)</h3>
           <p>
-            Execute este assistente <strong>apenas uma vez</strong>. Ele aluga a GPU RTX mais barata disponível sem baixar nenhum jogo,
-            pareia os certificados criptográficos do seu Moonlight automaticamente e salva sua sessão logada da Steam no seu Google Drive privado.
+            Execute este assistente <strong>apenas uma vez</strong>. Ele aluga a GPU RTX de menor ping (Brasil/Miami/Costa Leste),
+            salva sua sessão logada da Steam e autoriza o <strong>Steam Link / Steam Remote Play</strong> (e o Moonlight) permanentemente no seu Google Drive.
           </p>
           <ol class="steps-list">
             <li>Clique em <strong>Subir VM de Pareamento Inicial</strong> abaixo e aguarde ~60s até ficar pronta.</li>
-            <li>No painel superior que abrirá, clique em <strong>1. Parear Moonlight Automaticamente</strong>.</li>
-            <li>Clique em <strong>2. Abrir Desktop</strong>, faça login na janela da Steam marcando <em>"Lembrar de mim"</em> e aguarde abrir a biblioteca.</li>
-            <li>Clique em <strong>3. Salvar Estado no Drive &amp; Destruir VM</strong>. Todas as próximas VMs conectarão direto sem PIN e sem QR Code!</li>
+            <li>Clique em <strong>1. Parear Moonlight</strong> e em <strong>2. Abrir Desktop</strong> para escanear o QR Code da Steam.</li>
+            <li>Após a Steam abrir na VM, clique em <strong>2b. Parear Steam Link</strong>: a tela <em>Remote Play → Pair Steam Link</em> abrirá na VM para você digitar uma única vez o PIN de 4 dígitos exibido no Steam Link.</li>
+            <li>Clique em <strong>3. Salvar Estado no Drive &amp; Destruir VM</strong>. Todas as próximas partidas abrirão o jogo e conectarão automaticamente em 1 clique!</li>
           </ol>
           <div class="setup-card-actions">
             <button class="btn btn-primary" id="btnStartSetupVm">🚀 Subir VM de Pareamento Inicial</button>
@@ -239,6 +248,15 @@ winget install MoonlightGameStreamingProject.Moonlight</pre>
             <div class="field">
               <label for="cfg_MAX_DPH_USD">Teto Máximo Total US$/hora (<code>MAX_DPH_USD</code>)</label>
               <input type="number" step="0.01" min="0.03" max="2.00" id="cfg_MAX_DPH_USD" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_STREAM_ENGINE">Motor de Transmissão Padrão (<code>STREAM_ENGINE</code>)</label>
+              <select id="cfg_STREAM_ENGINE">
+                <option value="steam_link">Steam Remote Play via Steam Link (Recomendado - UDP Valve SDR)</option>
+                <option value="moonlight">Moonlight + Sunshine (UDP Direto P1 Ultra-Low-Latency)</option>
+                <option value="steam_native">Steam.exe Nativo (Mesma Conta - Jogos não instalados localmente)</option>
+              </select>
             </div>
 
             <div class="field">

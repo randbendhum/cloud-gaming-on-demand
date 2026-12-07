@@ -22,15 +22,17 @@ const DEFAULT_CONFIG = {
   RCLONE_CONFIG_PATH: '',
   MAX_DPH_USD: '0.10',
   USD_TO_BRL: '5.85',
+  STREAM_ENGINE: 'steam_link',
   STREAM_RESOLUTION: '1920x1080',
   STREAM_FPS: '60',
-  STREAM_BITRATE_KBPS: '20000',
+  STREAM_BITRATE_KBPS: '15000',
   STREAM_FULLSCREEN: 'true',
   BIG_PICTURE_MODE: 'true',
   REQUIRE_KVM_MODE: 'false',
   IDLE_TIMEOUT_MINUTES: '15',
   RCLONE_BIN_PATH: '',
   MOONLIGHT_BIN_PATH: '',
+  STEAMLINK_BIN_PATH: '',
   TAILSCALE_BIN_PATH: '',
   STEAM_INSTALL_PATH: '',
 };
@@ -158,9 +160,32 @@ function resolveExecutablePaths(cfg = loadConfig()) {
   ].filter(Boolean);
   const sshKeygenBin = sshKeygenCandidates.find((p) => fs.existsSync(p)) || null;
 
+  // 6. Steam Link Desktop (portatil em .tools/SteamLink ou instalado no sistema)
+  const steamLinkCandidates = [
+    cfg.STEAMLINK_BIN_PATH,
+    path.join(LAUNCHER_ROOT, '.tools', 'SteamLink', 'app', 'SteamLink.exe'),
+    'C:\\Program Files\\SteamLink\\SteamLink.exe',
+    'C:\\Program Files (x86)\\SteamLink\\SteamLink.exe',
+    path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'SteamLink', 'SteamLink.exe'),
+    findInWingetPackages('Valve.SteamLink', 'SteamLink.exe'),
+    findCommandOnPath('SteamLink.exe'),
+  ].filter(Boolean);
+  const steamLinkBin = steamLinkCandidates.find((p) => fs.existsSync(p)) || null;
+
+  // 7. Cliente Steam Nativo Windows
+  const steamCandidates = [
+    cfg.STEAM_INSTALL_PATH ? path.join(cfg.STEAM_INSTALL_PATH, 'steam.exe') : '',
+    'C:\\Program Files (x86)\\Steam\\steam.exe',
+    'C:\\Program Files\\Steam\\steam.exe',
+    findCommandOnPath('steam.exe'),
+  ].filter(Boolean);
+  const steamBin = steamCandidates.find((p) => fs.existsSync(p)) || null;
+
   return {
     rcloneBin,
     moonlightBin,
+    steamLinkBin,
+    steamBin,
     tailscaleBin,
     tarBin,
     sshBin,
