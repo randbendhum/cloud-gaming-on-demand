@@ -9,7 +9,7 @@ const { VastApiClient, calculateRequiredDiskGb } = require('./vast-api');
 const { getRcloneConfigBase64, syncVmScriptsToDrive } = require('./rclone-service');
 const { findPeerIpByHostname } = require('./tailscale-service');
 const { runRemoteSshCommand, readRemoteBootStatus } = require('./ssh-service');
-const { checkSunshineReady, autoPairMoonlight, launchMoonlightStream } = require('./moonlight-service');
+const { checkSunshineReady, syncSunshineZeroPin, autoPairMoonlight, launchMoonlightStream } = require('./moonlight-service');
 const {
   launchSteamRemotePlay,
   openSteamLinkForPairing,
@@ -379,13 +379,23 @@ class SessionManager extends EventEmitter {
         throw new Error('Tempo esgotado aguardando extração do jogo e inicialização do Sunshine.');
       }
 
+      // Sincroniza criptograficamente os certificados X.509 (Moonlight <-> Sunshine) via SSH, garantindo Zero-PIN real sem Error 401
+      if (setupMode || streamEngine === 'moonlight') {
+        this._emitUpdate({
+          percent: 98,
+          message: 'Sincronizando certificados X.509 Zero-PIN (Moonlight ↔ Sunshine)...',
+        });
+        await syncSunshineZeroPin(tailscaleIp);
+      }
+
       // 3. Fluxo Modo Setup Inicial vs. Fluxo Normal 1 Clique
       if (setupMode) {
         this._emitUpdate({
           phase: 'setup_ready',
           percent: 100,
           message:
-            `VM de Pareamento pronta em ${tailscaleIp}! Siga os botões 1 → 2 → 2b (Steam Link) → 3 abaixo para salvar o Zero-Login e Zero-PIN.`,
+            `VM pronta e Moonlight JÁ PAREADO automaticamente (${tailscaleIp})! Clique direto em "2. Abrir Desktop (Login Steam QR)", ` +
+            'depois em "2b. Parear Steam Link" e por fim em "3. Salvar Estado".',
         });
         return this.getState();
       }
@@ -488,10 +498,11 @@ class SessionManager extends EventEmitter {
     return res;
   }
 
-  openDesktopInSetup() {
+  async openDesktopInSetup() {
     if (!this.state.tailscaleIp) {
       throw new Error('Nenhuma VM ativa conectada via Tailscale.');
     }
+    await syncSunshineZeroPin(this.state.tailscaleIp);
     const cfg = loadConfig();
     const child = launchMoonlightStream({
       hostIp: this.state.tailscaleIp,

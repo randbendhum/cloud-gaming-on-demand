@@ -61,15 +61,10 @@ function parseDriverMajorVersion(driverVersion) {
 // Paises onde o firewall nacional bloqueia ou degrada severamente ghcr.io (GitHub) e Google Drive (rclone)
 const BLOCKED_COUNTRIES = new Set(['CN', 'RU', 'IR', 'BY', 'KP']);
 
-const SOUTH_AMERICA_COUNTRIES = new Set(['AR', 'CL', 'UY', 'PY', 'CO', 'PE', 'EC']);
-const CENTRAL_CARIBBEAN_COUNTRIES = new Set(['PA', 'CR', 'PR', 'DO', 'MX']);
-const IBERIA_ELLALINK_COUNTRIES = new Set(['PT', 'ES']);
-const EUROPE_COUNTRIES = new Set([
-  'GB', 'NL', 'DE', 'FR', 'IT', 'BE', 'CH', 'AT',
-  'SE', 'NO', 'FI', 'DK', 'IE', 'PL', 'CZ', 'RO', 'HU',
-]);
+const SOUTH_AMERICA_COUNTRIES = new Set(['AR', 'CL', 'UY', 'PY', 'CO', 'PE', 'EC', 'BO']);
+const CENTRAL_CARIBBEAN_COUNTRIES = new Set(['PA', 'CR', 'PR', 'DO', 'MX', 'GT', 'SV', 'HN', 'NI', 'JM', 'TT', 'BS']);
 const HIGH_PING_ASIA_OCEANIA = new Set([
-  'VN', 'TW', 'JP', 'KR', 'SG', 'IN', 'AU', 'NZ', 'TH', 'ID', 'MY', 'PH', 'HK', 'PK', 'KZ',
+  'VN', 'TW', 'JP', 'KR', 'SG', 'IN', 'AU', 'NZ', 'TH', 'ID', 'MY', 'PH', 'HK', 'PK', 'KZ', 'BD', 'LK', 'NP', 'UZ',
 ]);
 
 const US_FLORIDA_MIAMI_RE = /\b(florida|miami|boca raton|tampa|orlando|jacksonville|fort lauderdale)\b/i;
@@ -112,11 +107,9 @@ function getGeoLatencyBonus(geolocation) {
   }
 
   if (CENTRAL_CARIBBEAN_COUNTRIES.has(cc)) return 24;
-  // ISPs brasileiros roteiam Europa via EUA -> Transatlantico (~240-315ms), portanto penalizamos frente as Americas
-  if (IBERIA_ELLALINK_COUNTRIES.has(cc)) return -15;
-  if (EUROPE_COUNTRIES.has(cc)) return -16;
   if (HIGH_PING_ASIA_OCEANIA.has(cc)) return -28;
-  return 0;
+  // Qualquer outro pais fora das Americas (toda a Europa, ex. BG/PL/ES/UA, Oriente Medio e Africa) tem >230ms via rota transatlantica
+  return -18;
 }
 
 function classifyRtxGpu(gpuName) {
@@ -162,11 +155,11 @@ function filterAndRankOffers(offers, options = {}) {
   const {
     requiredDiskGb = 40,
     maxDph = 0.10,
-    minReliability = 0.97,
-    minInetDown = 500,
-    minInetUp = 100,
-    minDiskBw = 1000,
-    maxInetCostPerGb = 0.01,
+    minReliability = 0.96,
+    minInetDown = 200,
+    minInetUp = 60,
+    minDiskBw = 350,
+    maxInetCostPerGb = 0.03,
     minDirectPorts = 4,
     requireKvm = false,
     excludedMachineIds = null,
@@ -287,12 +280,12 @@ class VastApiClient {
       type: 'on-demand',
       num_gpus: { eq: 1 },
       disk_space: { gte: requiredDiskGb },
-      reliability2: { gte: 0.97 },
-      inet_down: { gte: 500 },
-      inet_up: { gte: 100 },
-      disk_bw: { gte: 1000 },
-      inet_up_cost: { lte: 0.01 },
-      inet_down_cost: { lte: 0.01 },
+      reliability2: { gte: 0.96 },
+      inet_down: { gte: 200 },
+      inet_up: { gte: 60 },
+      disk_bw: { gte: 350 },
+      inet_up_cost: { lte: 0.03 },
+      inet_down_cost: { lte: 0.03 },
       direct_port_count: { gte: 4 },
       dph_total: { lte: Number((maxDph * 1.15).toFixed(3)) }, // margem na busca inicial; filtro exato pos-calculo de disco
       order: [['dph_total', 'asc']],
