@@ -157,6 +157,7 @@ class SessionManager extends EventEmitter {
     const requireKvm = overrideKvm !== null
       ? Boolean(overrideKvm)
       : String(cfg.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
+    const requireStrongCpu = String(cfg.REQUIRE_STRONG_CPU || 'true').toLowerCase() === 'true';
 
     const requiredDiskGb = setupMode ? 32 : calculateRequiredDiskGb(game.size_gb || 10);
     const shortId = crypto.randomBytes(2).toString('hex');
@@ -184,14 +185,15 @@ class SessionManager extends EventEmitter {
         requiredDiskGb,
         maxDph,
         requireKvm,
+        requireStrongCpu,
         excludedMachineIds: this._failedMachineIds,
       });
 
       if (offers.length === 0) {
         throw new Error(
           `Nenhuma oferta RTX encontrada dentro do teto de US$ ${maxDph.toFixed(2)}/h com driver compatível, ` +
-          `>= 500 Mbps e ${requiredDiskGb} GB livres${requireKvm ? ' (Modo KVM ativo)' : ''}. ` +
-          'Tente elevar levemente o teto ou desativar o Modo KVM.'
+          `CPU moderna${requireStrongCpu ? ' (Modo CPU Forte, >= 16 GB RAM)' : ''} e ${requiredDiskGb} GB livres${requireKvm ? ' (Modo KVM ativo)' : ''}. ` +
+          'Tente elevar levemente o teto ou desativar o Modo CPU Forte nas Configurações.'
         );
       }
 

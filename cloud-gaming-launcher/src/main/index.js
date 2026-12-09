@@ -10,11 +10,18 @@ const {
   ensureSshKeyPair,
 } = require('./config-store');
 const { VastApiClient } = require('./vast-api');
-const { getCatalog, checkCloudAuthState, resolveRcloneConfigPath } = require('./rclone-service');
+const { getCatalog, checkCloudAuthState, resolveRcloneConfigPath, deleteCloudGame } = require('./rclone-service');
 const { getTailscaleStatus } = require('./tailscale-service');
 const { listInstalledSteamGames, packAndUploadSteamGame } = require('./game-packer');
 const { SessionManager } = require('./session-manager');
 const { ensurePortableSteamLink } = require('./steam-remote-service');
+const {
+  isPackerConfigured,
+  deployPackerServer,
+  checkPackerHealth,
+  openSteamAuthTerminal,
+  packGameOnRemoteServer,
+} = require('./packer-remote-service');
 
 const isSmokeTest = process.argv.includes('--smoke-test');
 const screenshotFlagIdx = process.argv.indexOf('--screenshots-dir');
@@ -201,14 +208,48 @@ function registerIpcHandlers() {
   ipcMain.handle('local-steam:list', () => listInstalledSteamGames(loadConfig()));
 
   ipcMain.handle('local-steam:pack', async (_e, appId) => {
-    return packAndUploadSteamGame(appId, {
-      cfg: loadConfig(),
+    const cfg = loadConfig();
+    const sendProgress = (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('pack:progress', { appId, ...progress });
+      }
+    };
+
+    // Com servidor Oracle configurado, o empacotamento roda la (nao usa CPU/disco/upload do seu PC)
+    if (isPackerConfigured(cfg)) {
+      return packGameOnRemoteServer(appId, { platform: 'auto', cfg, onProgress: sendProgress });
+    }
+    return packAndUploadSteamGame(appId, { cfg, onProgress: sendProgress });
+  });
+
+  ipcMain.handle('packer:cloud-install', async (_e, { appId, platform } = {}) => {
+    const cfg = loadConfig();
+    if (!isPackerConfigured(cfg)) {
+      throw new Error('Configure o Servidor de Empacotamento (Oracle) em Configurações primeiro.');
+    }
+    return packGameOnRemoteServer(appId, {
+      platform: platform || 'auto',
+      cfg,
       onProgress: (progress) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('pack:progress', { appId, ...progress });
         }
       },
     });
+  });
+
+  ipcMain.handle('packer:health', () => checkPackerHealth(loadConfig()));
+  ipcMain.handle('packer:deploy', async () => {
+    await deployPackerServer(loadConfig());
+    return checkPackerHealth(loadConfig());
+  });
+  ipcMain.handle('packer:steam-auth', () => openSteamAuthTerminal(loadConfig()));
+
+  ipcMain.handle('catalog:delete', async (_e, { appId, deleteSaves } = {}) => {
+    if (sessionManager.hasActiveInstance() && String(sessionManager.getState().game?.appid) === String(appId)) {
+      throw new Error('Este jogo está em uso na sessão atual. Encerre a sessão antes de apagá-lo.');
+    }
+    return deleteCloudGame(appId, { deleteSaves: Boolean(deleteSaves), cfg: loadConfig() });
   });
 
   ipcMain.handle('session:get-state', () => sessionManager.getState());

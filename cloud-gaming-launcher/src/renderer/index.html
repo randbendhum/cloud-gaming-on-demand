@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
@@ -42,6 +42,13 @@
             <option value="moonlight">Moonlight (UDP Direto P1)</option>
             <option value="steam_native">Steam.exe Nativo</option>
           </select>
+        </div>
+        <div class="quick-toggle">
+          <label for="quickCpuToggle">
+            <span>🔥 Modo CPU Forte</span>
+            <small>Só Ryzen 3000+ / Intel 10ª+</small>
+          </label>
+          <input type="checkbox" id="quickCpuToggle" />
         </div>
         <div class="quick-toggle">
           <label for="quickKvmToggle">
@@ -167,6 +174,29 @@
             <div class="progress-fill" id="packProgressFill" style="width: 0%"></div>
           </div>
           <p id="packProgressMsg" class="muted-text"></p>
+        </div>
+
+        <div class="card packer-card">
+          <h3>☁️ Servidor de Empacotamento (Oracle) — Instalar Jogo Direto pela Nuvem</h3>
+          <p>
+            O servidor Oracle baixa o jogo direto da Steam (fibra de datacenter), compacta e envia ao seu Google Drive —
+            <strong>sem usar o disco, a CPU nem o upload do seu PC</strong>. Informe o AppID e escolha a plataforma.
+            Ao clicar em <em>Empacotar &amp; Enviar</em> em um jogo da sua Steam local, o trabalho também passa a rodar no servidor.
+          </p>
+          <div class="packer-status" id="packerStatusLine">Servidor: verificando...</div>
+          <div class="manual-pack-bar">
+            <input type="text" id="inputCloudAppId" placeholder="AppID da Steam (ex: 529340 = Victoria 3)" />
+            <select id="selectCloudPlatform">
+              <option value="auto">Plataforma: Automática (Linux nativo se existir)</option>
+              <option value="linux">Forçar Linux Nativo</option>
+              <option value="windows">Forçar Windows (GE-Proton)</option>
+            </select>
+            <button class="btn btn-primary" id="btnCloudInstall">☁️ Baixar na Nuvem &amp; Salvar no Drive</button>
+          </div>
+          <div class="manual-pack-bar">
+            <button class="btn btn-secondary" id="btnPackerSteamAuth">🔐 Autorizar Steam no Servidor (1 vez)</button>
+            <button class="btn btn-ghost" id="btnPackerDeploy">🔄 Atualizar Scripts no Servidor</button>
+          </div>
         </div>
 
         <div class="manual-pack-bar">
@@ -297,10 +327,33 @@ winget install MoonlightGameStreamingProject.Moonlight</pre>
               <input type="text" id="cfg_STEAM_INSTALL_PATH" placeholder="Auto-detectado (C:\Program Files (x86)\Steam)" />
             </div>
 
+            <div class="field full section-title"><strong>🖥️ Servidor de Empacotamento (Oracle Cloud)</strong></div>
+
+            <div class="field">
+              <label for="cfg_PACKER_SSH_HOST">IP do Servidor (<code>PACKER_SSH_HOST</code>)</label>
+              <input type="text" id="cfg_PACKER_SSH_HOST" placeholder="IP público do servidor (ex: 203.0.113.10)" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_PACKER_SSH_USER">Usuário SSH (<code>PACKER_SSH_USER</code>)</label>
+              <input type="text" id="cfg_PACKER_SSH_USER" placeholder="ubuntu" />
+            </div>
+
+            <div class="field full">
+              <label for="cfg_PACKER_SSH_KEY_PATH">Caminho da Chave SSH Privada (<code>PACKER_SSH_KEY_PATH</code>)</label>
+              <input type="text" id="cfg_PACKER_SSH_KEY_PATH" placeholder="C:\Chave\ssh-key.key" />
+            </div>
+
+            <div class="field">
+              <label for="cfg_PACKER_STEAM_USER">Usuário Steam para baixar jogos (<code>PACKER_STEAM_USER</code>)</label>
+              <input type="text" id="cfg_PACKER_STEAM_USER" placeholder="login da Steam (não é o apelido)" />
+            </div>
+
             <div class="field checkbox-row">
               <label><input type="checkbox" id="cfg_STREAM_FULLSCREEN" /> Abrir Moonlight em Tela Cheia</label>
               <label><input type="checkbox" id="cfg_BIG_PICTURE_MODE" /> Iniciar Steam em modo Big Picture</label>
               <label><input type="checkbox" id="cfg_REQUIRE_KVM_MODE" /> Exigir Modo VM KVM por padrão (Controle /dev/uinput)</label>
+              <label><input type="checkbox" id="cfg_REQUIRE_STRONG_CPU" /> 🔥 Modo CPU Forte (exige Ryzen 3000+/Intel 10ª+ Gen e ≥ 16 GB RAM — ideal para Victoria 3)</label>
             </div>
           </div>
 

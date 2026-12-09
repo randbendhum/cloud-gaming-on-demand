@@ -798,3 +798,41 @@ input:focus, select:focus {
   border-color: var(--success);
   background: #0d2e24;
 }
+
+/* Servidor de Empacotamento (Oracle) */
+.packer-card {
+  margin-bottom: 16px;
+}
+
+.packer-status {
+  margin: 10px 0 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.packer-status.ok { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.08); }
+.packer-status.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.08); }
+.packer-status.bad { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08); }
+
+.packer-card .manual-pack-bar { margin-top: 10px; flex-wrap: wrap; }
+.packer-card .manual-pack-bar select {
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 13px;
+}
+
+.section-title {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: #93c5fd;
+}
+
+.btn-delete-game { margin-top: 6px; width: 100%; }

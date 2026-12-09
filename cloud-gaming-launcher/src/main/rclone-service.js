@@ -122,6 +122,51 @@ async function saveCatalog(catalogArray, cfg = loadConfig()) {
   }
 }
 
+/**
+ * Remove um jogo empacotado (.tar.zst) do Google Drive e o retira do catalog.json.
+ * Por padrao preserva os saves (saves_<AppID>.tar.zst) a menos que deleteSaves=true.
+ */
+async function deleteCloudGame(appId, { deleteSaves = false, cfg = loadConfig() } = {}) {
+  const { rcloneBin } = resolveExecutablePaths(cfg);
+  if (!rcloneBin) throw new Error('rclone.exe não encontrado.');
+
+  const confPath = await resolveRcloneConfigPath(cfg);
+  const remote = cfg.RCLONE_REMOTE || 'gdrive:cloud-gaming';
+  const cleanId = String(appId || '').trim();
+  if (!cleanId) throw new Error('AppID inválido para exclusão.');
+
+  try {
+    await execFileAsync(rcloneBin, [
+      ...buildConfigArgs(confPath),
+      'deletefile',
+      `${remote}/games/${cleanId}.tar.zst`,
+    ]);
+  } catch (err) {
+    const stderr = String(err.stderr || err.message || '');
+    if (!/not found|object not found/i.test(stderr)) {
+      throw new Error(`Falha ao apagar ${cleanId}.tar.zst no Drive: ${stderr}`);
+    }
+  }
+
+  if (deleteSaves) {
+    try {
+      await execFileAsync(rcloneBin, [
+        ...buildConfigArgs(confPath),
+        'deletefile',
+        `${remote}/saves/saves_${cleanId}.tar.zst`,
+      ]);
+    } catch {
+      // Ignora caso nao exista arquivo de save para este jogo
+    }
+  }
+
+  const catalog = await getCatalog(cfg);
+  const updated = catalog.filter((g) => String(g.appid) !== cleanId);
+  await saveCatalog(updated, cfg);
+
+  return { ok: true, appid: cleanId, remaining: updated.length };
+}
+
 async function checkCloudAuthState(cfg = loadConfig()) {
   const { rcloneBin } = resolveExecutablePaths(cfg);
   if (!rcloneBin) {
@@ -239,6 +284,7 @@ module.exports = {
   getRcloneConfigBase64,
   getCatalog,
   saveCatalog,
+  deleteCloudGame,
   checkCloudAuthState,
   syncVmScriptsToDrive,
   uploadArchiveWithProgress,

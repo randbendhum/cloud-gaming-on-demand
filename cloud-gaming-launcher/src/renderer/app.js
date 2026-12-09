@@ -64,12 +64,17 @@ const TEXT_CFG_KEYS = [
   'IDLE_TIMEOUT_MINUTES',
   'USD_TO_BRL',
   'STEAM_INSTALL_PATH',
+  'PACKER_SSH_HOST',
+  'PACKER_SSH_USER',
+  'PACKER_SSH_KEY_PATH',
+  'PACKER_STEAM_USER',
 ];
 
 const BOOL_CFG_KEYS = [
   'STREAM_FULLSCREEN',
   'BIG_PICTURE_MODE',
   'REQUIRE_KVM_MODE',
+  'REQUIRE_STRONG_CPU',
 ];
 
 async function loadSettingsIntoForm() {
@@ -85,6 +90,8 @@ async function loadSettingsIntoForm() {
 
   document.getElementById('quickKvmToggle').checked =
     String(currentConfig.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
+  document.getElementById('quickCpuToggle').checked =
+    String(currentConfig.REQUIRE_STRONG_CPU || 'true').toLowerCase() === 'true';
 
   const quickEngine = document.getElementById('quickEngineSelect');
   if (quickEngine) {
@@ -271,6 +278,9 @@ async function refreshCloudCatalog() {
     .map((game) => {
       const sizeGb = Number(game.size_gb || 0).toFixed(1);
       const diskReq = Math.max(30, Math.ceil(Number(game.size_gb || 0) * 1.4 + 25));
+      const platformLabel = game.platform === 'linux_native'
+        ? '🐧 Linux nativo'
+        : (game.platform === 'windows_proton' ? '🪟 Windows (Proton)' : '');
       return `
         <article class="game-card">
           <div class="game-cover-wrap">
@@ -281,16 +291,37 @@ async function refreshCloudCatalog() {
           <div class="game-body">
             <div>
               <div class="game-title">${escapeHtml(game.name)}</div>
-              <div class="game-meta">AppID ${escapeHtml(game.appid)} • Disco VM: ${diskReq} GB</div>
+              <div class="game-meta">AppID ${escapeHtml(game.appid)} • Disco VM: ${diskReq} GB${platformLabel ? ` • ${platformLabel}` : ''}</div>
             </div>
             <button class="btn btn-primary btn-play" data-appid="${escapeHtml(game.appid)}" ${busy ? 'disabled' : ''}>
               ▶ Conectar (1 Clique)
+            </button>
+            <button class="btn btn-danger btn-sm btn-delete-game" data-appid="${escapeHtml(game.appid)}" data-name="${escapeHtml(game.name)}" ${busy ? 'disabled' : ''}>
+              🗑️ Apagar do Drive
             </button>
           </div>
         </article>
       `;
     })
     .join('');
+
+  grid.querySelectorAll('.btn-delete-game').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.name || btn.dataset.appid;
+      if (!confirm(`Apagar "${name}" do Google Drive? O pacote do jogo será removido (os saves são mantidos).`)) return;
+      const alsoSaves = confirm('Deseja apagar TAMBÉM os saves deste jogo na nuvem?\n\nOK = apagar saves também\nCancelar = manter os saves');
+      btn.disabled = true;
+      try {
+        await api.deleteCloudGame({ appId: btn.dataset.appid, deleteSaves: alsoSaves });
+        showToast(`"${name}" apagado do Google Drive.`, 'success');
+        await refreshCloudCatalog();
+        await refreshLocalSteamGames();
+      } catch (err) {
+        showToast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
 
   grid.querySelectorAll('.btn-play').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -356,7 +387,7 @@ async function triggerPackGame(appId) {
   document.getElementById('packProgressPct').textContent = '0%';
   document.getElementById('packProgressFill').style.width = '0%';
 
-  document.querySelectorAll('.btn-pack-game, #btnPackManual').forEach((b) => { b.disabled = true; });
+  setPackButtonsDisabled(true);
 
   try {
     const rec = await api.packLocalGame(appId);
@@ -367,7 +398,67 @@ async function triggerPackGame(appId) {
     showToast(err.message, 'error');
     document.getElementById('packProgressMsg').textContent = `Erro: ${err.message}`;
   } finally {
-    document.querySelectorAll('.btn-pack-game, #btnPackManual').forEach((b) => { b.disabled = false; });
+    setPackButtonsDisabled(false);
+  }
+}
+
+function setPackButtonsDisabled(disabled) {
+  document
+    .querySelectorAll('.btn-pack-game, #btnPackManual, #btnCloudInstall')
+    .forEach((b) => { b.disabled = disabled; });
+}
+
+async function triggerCloudInstall() {
+  const appId = document.getElementById('inputCloudAppId').value.trim();
+  if (!/^\d+$/.test(appId)) {
+    showToast('Informe um AppID numérico válido da Steam (ex.: 529340).', 'error');
+    return;
+  }
+  const platform = document.getElementById('selectCloudPlatform').value;
+  const card = document.getElementById('packProgressCard');
+  card.classList.remove('hidden');
+  document.getElementById('packProgressTitle').textContent = `Servidor Oracle empacotando AppID ${appId}...`;
+  document.getElementById('packProgressPct').textContent = '0%';
+  document.getElementById('packProgressFill').style.width = '0%';
+  document.getElementById('packProgressMsg').textContent = 'Enviando requisição ao servidor...';
+  setPackButtonsDisabled(true);
+
+  try {
+    const rec = await api.cloudInstallGame({ appId, platform });
+    showToast(`"${rec.name}" está pronto no Google Drive!`, 'success');
+    await refreshCloudCatalog();
+  } catch (err) {
+    showToast(err.message, 'error');
+    document.getElementById('packProgressMsg').textContent = `Erro: ${err.message}`;
+  } finally {
+    setPackButtonsDisabled(false);
+  }
+}
+
+async function refreshPackerStatus() {
+  const el = document.getElementById('packerStatusLine');
+  if (!el) return;
+  try {
+    const h = await api.packerHealth();
+    if (!h.configured) {
+      el.textContent = '⚠️ Servidor de empacotamento não configurado (Configurações → Servidor de Empacotamento). O empacotamento usará o seu PC.';
+      el.className = 'packer-status warn';
+    } else if (!h.reachable) {
+      el.textContent = `❌ Servidor ${h.host} inacessível: ${h.error || 'sem resposta SSH'}`;
+      el.className = 'packer-status bad';
+    } else if (!h.steamcmd || !h.rclone) {
+      el.textContent = `⚠️ Servidor ${h.host} online, mas faltam componentes (steamcmd/rclone).`;
+      el.className = 'packer-status warn';
+    } else if (!h.steamAuthorized) {
+      el.textContent = `⚠️ Servidor ${h.host} online (${h.diskFreeGb} GB livres). Falta autorizar a Steam: clique em "Autorizar Steam no Servidor".`;
+      el.className = 'packer-status warn';
+    } else {
+      el.textContent = `✅ Servidor ${h.host} pronto • Steam: ${h.steamUserAuthorized} • ${h.diskFreeGb} GB livres`;
+      el.className = 'packer-status ok';
+    }
+  } catch (err) {
+    el.textContent = `Erro ao consultar servidor: ${err.message}`;
+    el.className = 'packer-status bad';
   }
 }
 
@@ -476,6 +567,39 @@ document.addEventListener('DOMContentLoaded', async () => {
       steam_native: 'Steam.exe Nativo (Mesma Conta)',
     };
     showToast(`Motor alterado para: ${names[val] || val}`);
+  });
+
+  // Toggle rapido do Modo CPU Forte
+  document.getElementById('quickCpuToggle').addEventListener('change', async (e) => {
+    const val = e.target.checked ? 'true' : 'false';
+    await api.saveConfig({ REQUIRE_STRONG_CPU: val });
+    document.getElementById('cfg_REQUIRE_STRONG_CPU').checked = e.target.checked;
+    showToast(
+      e.target.checked
+        ? 'Modo CPU Forte ativado: só Ryzen 3000+/Intel 10ª+ Gen com ≥ 16 GB RAM.'
+        : 'Modo CPU Forte desativado (CPUs antigas como i7-7700 continuam bloqueadas).'
+    );
+  });
+
+  // Servidor de empacotamento Oracle
+  document.getElementById('btnCloudInstall').addEventListener('click', triggerCloudInstall);
+  document.getElementById('btnPackerSteamAuth').addEventListener('click', async () => {
+    try {
+      await api.packerDeploy();
+      await api.packerSteamAuth();
+      showToast('Janela de autorização aberta: digite a senha da Steam e o código Steam Guard, depois "quit".', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+  document.getElementById('btnPackerDeploy').addEventListener('click', async () => {
+    try {
+      await api.packerDeploy();
+      showToast('Scripts e credenciais atualizados no servidor Oracle.', 'success');
+      await refreshPackerStatus();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 
   // Toggle rapido KVM na barra lateral salva imediatamente na config
@@ -617,4 +741,5 @@ document.addEventListener('DOMContentLoaded', async () => {
   await refreshDiagnostics();
   await refreshCloudCatalog();
   await refreshLocalSteamGames();
+  refreshPackerStatus();
 });

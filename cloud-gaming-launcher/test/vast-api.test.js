@@ -6,6 +6,7 @@ const {
   calculateRequiredDiskGb,
   isBlockedGeolocation,
   getGeoLatencyBonus,
+  classifyGamingCpu,
   isDriverCompatible,
   calculateEffectiveDph,
   filterAndRankOffers,
@@ -239,4 +240,47 @@ test('bloqueia hosts com firewall restritivo (CN/RU) e prioriza menor ping (Bras
     excludedMachineIds: [9003],
   });
   assert.deepEqual(afterFailover.map((o) => o.id), [202]);
+});
+
+test('classifyGamingCpu e Modo CPU Forte bloqueiam i7-7700 / risers PCIe x1 e priorizam Ryzen 5000+ / Intel 12a+ Gen', () => {
+  assert.equal(classifyGamingCpu({ cpu_name: 'Intel(R) Core(TM) i7-7700 CPU @ 3.60GHz' }).isBlocked, true);
+  assert.equal(classifyGamingCpu({ cpu_name: 'Intel(R) Celeron(R) G3930' }).isBlocked, true);
+  assert.equal(classifyGamingCpu({ cpu_name: 'AMD Ryzen 5 5600X 6-Core Processor' }).tier, 'S');
+  assert.equal(classifyGamingCpu({ cpu_name: 'AMD Ryzen 9 7950X 16-Core Processor' }).tier, 'S+');
+  assert.equal(classifyGamingCpu({ cpu_name: 'Intel(R) Core(TM) i7-13700K' }).tier, 'S+');
+  assert.equal(classifyGamingCpu({ cpu_name: 'Xeon® E5-2680 v4' }).isStrong, false);
+
+  const baseOffer = {
+    gpu_name: 'RTX 3070',
+    geolocation: 'New York, US',
+    driver_version: '560.35',
+    dph_base: 0.10,
+    dph_total: 0.11,
+    storage_cost: 0.1,
+    disk_space: 120,
+    reliability2: 0.99,
+    inet_down: 1000,
+    inet_up: 500,
+    disk_bw: 2000,
+    inet_up_cost: 0.005,
+    inet_down_cost: 0,
+    direct_port_count: 20,
+  };
+
+  const cpuOffers = [
+    // #301: i7-7700 antigo -> sempre bloqueado!
+    { ...baseOffer, id: 301, cpu_name: 'Intel(R) Core(TM) i7-7700 CPU @ 3.60GHz', cpu_cores_effective: 8, cpu_ram: 32000, pcie_bw: 12 },
+    // #302: Riser de mineracao PCIe x1 (2.5 GB/s) -> sempre bloqueado!
+    { ...baseOffer, id: 302, cpu_name: 'AMD Ryzen 5 5600X', cpu_cores_effective: 12, cpu_ram: 32000, pcie_bw: 2.5 },
+    // #303: Xeon E5-2680 v4 antigo -> permitido apenas no modo comum (com penalidade), bloqueado no Modo CPU Forte
+    { ...baseOffer, id: 303, cpu_name: 'Xeon® E5-2680 v4', cpu_cores_effective: 14, cpu_ram: 32000, pcie_bw: 10 },
+    // #304: Ryzen 5 5600X moderno -> 1º lugar e aprovado no Modo CPU Forte!
+    { ...baseOffer, id: 304, cpu_name: 'AMD Ryzen 5 5600X 6-Core Processor', cpu_cores_effective: 12, cpu_ram: 32000, pcie_bw: 23 },
+  ];
+
+  const normalRanked = filterAndRankOffers(cpuOffers, { requiredDiskGb: 50, maxDph: 0.13, requireStrongCpu: false });
+  assert.deepEqual(normalRanked.map((o) => o.id), [304, 303]);
+
+  const strongRanked = filterAndRankOffers(cpuOffers, { requiredDiskGb: 50, maxDph: 0.13, requireStrongCpu: true });
+  assert.deepEqual(strongRanked.map((o) => o.id), [304]);
 });

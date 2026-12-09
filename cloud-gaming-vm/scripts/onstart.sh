@@ -339,6 +339,13 @@ else
 
     chown -R gamer:gamer "${STEAMAPPS_DIR}"
 
+    # Configura automaticamente Proton (platform_override=windows) ou Linux Nativo conforme os binarios extraidos
+    if ! command -v python3 >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-minimal >/dev/null 2>&1 || true
+    fi
+    /opt/cloud-gaming/scripts/configure-game-compat.sh "${GAME_APPID}" || true
+
     write_status "launch_steam" 92 "Iniciando Steam e preparando execucao do jogo..." false
     if [ "${BIG_PICTURE}" = "1" ]; then
         sudo -u gamer bash -c "nohup /opt/cloud-gaming/scripts/launch-steam-safe.sh -tenfoot -applaunch '${GAME_APPID}' >/tmp/steam-wrapper.log 2>&1 </dev/null &"

@@ -8,9 +8,14 @@ contextBridge.exposeInMainWorld('cloudGaming', {
 
   runDiagnostics: () => ipcRenderer.invoke('diagnostics:run'),
   listCloudCatalog: () => ipcRenderer.invoke('catalog:list'),
+  deleteCloudGame: (payload) => ipcRenderer.invoke('catalog:delete', payload),
 
   listLocalSteamGames: () => ipcRenderer.invoke('local-steam:list'),
   packLocalGame: (appId) => ipcRenderer.invoke('local-steam:pack', appId),
+  cloudInstallGame: (payload) => ipcRenderer.invoke('packer:cloud-install', payload),
+  packerHealth: () => ipcRenderer.invoke('packer:health'),
+  packerDeploy: () => ipcRenderer.invoke('packer:deploy'),
+  packerSteamAuth: () => ipcRenderer.invoke('packer:steam-auth'),
 
   getSessionState: () => ipcRenderer.invoke('session:get-state'),
   startSession: (payload) => ipcRenderer.invoke('session:start', payload),

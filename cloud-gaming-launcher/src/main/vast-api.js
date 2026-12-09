@@ -135,6 +135,80 @@ function isDriverCompatible(gpuName, driverVersion) {
 }
 
 /**
+ * Classifica o processador (CPU) da oferta para jogos pesados de estrategia/simulacao (ex.: Victoria 3).
+ * Bloqueia CPUs antigas de 4 nucleos / baixo IPC (i7-7700, Celeron, Pentium, Ryzen 1000, Xeon v1/v2)
+ * e pontua arquiteturas modernas (Zen 3/4/5 e Intel 12a-14a Gen).
+ */
+function classifyGamingCpu(offer = {}) {
+  const rawName = offer.cpu_name != null ? String(offer.cpu_name).trim() : '';
+  if (!rawName) {
+    return { isBlocked: false, isStrong: true, tier: 'unknown', cpuScore: 0 };
+  }
+
+  // 1. Bloqueio permanente de processadores obsoletos que causam gargalo severo
+  if (
+    /\b(Celeron|Pentium|Atom|Athlon)\b/i.test(rawName) ||
+    /\bFX-\d{4}/i.test(rawName) ||
+    /\bi[3579]-[2-7]\d{3}[A-Z]*\b/i.test(rawName) || // Intel 2a a 7a Gen (ex.: i7-7700, i7-6700, i5-7400)
+    /\bi3-[89]\d{3}/i.test(rawName) ||
+    /\bRyzen\s+[357]\s+1\d{3}/i.test(rawName) ||      // Zen 1 (2017)
+    /\bEPYC\s+7\d{2}1\b/i.test(rawName) ||            // EPYC Naples Zen 1
+    (/\bXeon.*\bE[357]-?\d{4}\b/i.test(rawName) && !/\bv[3456]\b/i.test(rawName)) // Xeon v1/v2 (2011-2013)
+  ) {
+    return { isBlocked: true, isStrong: false, tier: 'blocked', cpuScore: -100 };
+  }
+
+  // 2. Tier S+ (Zen 4 / Zen 5 / Intel 13a-14a Gen / Core Ultra)
+  if (
+    /\bRyzen\s+[579]\s+[789]\d{3}/i.test(rawName) ||
+    /\bThreadripper\s+(PRO\s+)?[79]\d{3}/i.test(rawName) ||
+    /\bEPYC\s+[94]\d{3}/i.test(rawName) ||
+    /\bi[579]-1[34]\d{3}/i.test(rawName) ||
+    /\bCore.*Ultra\s+[579]/i.test(rawName)
+  ) {
+    return { isBlocked: false, isStrong: true, tier: 'S+', cpuScore: 28 };
+  }
+
+  // 3. Tier S (Zen 3 Ryzen 5000 / EPYC Milan 7xx3 / Intel 12a Gen Alder Lake)
+  if (
+    /\bRyzen\s+[579]\s+5\d{3}/i.test(rawName) ||
+    /\bThreadripper\s+(PRO\s+)?5\d{3}/i.test(rawName) ||
+    /\bEPYC\s+7\d{2}3[A-Z]*\b/i.test(rawName) ||
+    /\bi[579]-12\d{3}/i.test(rawName)
+  ) {
+    return { isBlocked: false, isStrong: true, tier: 'S', cpuScore: 22 };
+  }
+
+  // 4. Tier A (Zen 2 Ryzen 3000 / EPYC Rome 7xx2 / Intel 10a-11a Gen / Xeon Ice Lake+)
+  if (
+    /\bRyzen\s+[579]\s+3\d{3}/i.test(rawName) ||
+    /\bThreadripper\s+(PRO\s+)?3\d{3}/i.test(rawName) ||
+    /\bEPYC\s+7\d{2}2[A-Z]*\b/i.test(rawName) ||
+    /\bi[579]-1[01]\d{3}/i.test(rawName) ||
+    /\bXeon.*(Platinum|Gold)\s+[865][345]\d{2}/i.test(rawName) ||
+    /\bXeon\s+w[3579]-/i.test(rawName)
+  ) {
+    return { isBlocked: false, isStrong: true, tier: 'A', cpuScore: 12 };
+  }
+
+  // 5. Tier C Legacy Server (Xeon E5 v3/v4 Haswell/Broadwell 2014-2016 de baixo clock single-core)
+  if (/\bXeon.*\bE[57]-\d{4}\s*v[34]\b/i.test(rawName) || /\bXeon.*\b(Bronze|Silver)\b/i.test(rawName)) {
+    return { isBlocked: false, isStrong: false, tier: 'C', cpuScore: -15 };
+  }
+
+  // 6. Tier B Intermediario (Intel 8a/9a Gen, Ryzen 2000, Xeon Gold Skylake/Cascade)
+  return { isBlocked: false, isStrong: false, tier: 'B', cpuScore: 2 };
+}
+
+function normalizeCpuRamMb(rawCpuRam) {
+  if (rawCpuRam == null) return null;
+  const n = Number(rawCpuRam);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  // A API /bundles da Vast.ai reporta cpu_ram em MB (ex.: 32000 = ~31 GB); se vier < 512 assume GB
+  return n < 512 ? n * 1024 : n;
+}
+
+/**
  * Calcula o custo real por hora somando GPU + armazenamento NVMe alocado.
  * Na Vast.ai, storage_cost eh expresso em US$/GB/mes (~730 horas/mes).
  */
@@ -161,9 +235,14 @@ function filterAndRankOffers(offers, options = {}) {
     minDiskBw = 350,
     maxInetCostPerGb = 0.03,
     minDirectPorts = 4,
+    minPcieBw = 4.5,
     requireKvm = false,
+    requireStrongCpu = false,
     excludedMachineIds = null,
   } = options;
+
+  const minCpuRamMb = requireStrongCpu ? 14500 : 11500;
+  const minCpuCores = requireStrongCpu ? 8 : 6;
 
   if (!Array.isArray(offers)) return [];
   const excludedSet = excludedMachineIds instanceof Set
@@ -183,6 +262,15 @@ function filterAndRankOffers(offers, options = {}) {
     if (Number(offer.inet_up ?? 0) < minInetUp) continue;
     if (Number(offer.disk_bw ?? 0) < minDiskBw) continue;
     if (offer.direct_port_count != null && Number(offer.direct_port_count) < minDirectPorts) continue;
+    if (offer.pcie_bw != null && Number(offer.pcie_bw) < minPcieBw) continue;
+    if (offer.cpu_cores_effective != null && Number(offer.cpu_cores_effective) < minCpuCores) continue;
+
+    const cpuRamMb = normalizeCpuRamMb(offer.cpu_ram);
+    if (cpuRamMb !== null && cpuRamMb < minCpuRamMb) continue;
+
+    const cpuInfo = classifyGamingCpu(offer);
+    if (cpuInfo.isBlocked) continue;
+    if (requireStrongCpu && !cpuInfo.isStrong) continue;
 
     // Custo de trafego de saida (streaming de video) ate US$ 0,01/GB
     const upCost = Number(offer.inet_up_cost ?? 0);
@@ -199,12 +287,15 @@ function filterAndRankOffers(offers, options = {}) {
     if (effectiveDph > maxDph) continue;
 
     const latencyBonus = getGeoLatencyBonus(offer.geolocation);
-    const rankScore = gpuInfo.score + latencyBonus;
+    const rankScore = gpuInfo.score + latencyBonus + cpuInfo.cpuScore;
 
     approved.push({
       ...offer,
       effectiveDph,
       gamingScore: gpuInfo.score,
+      cpuScore: cpuInfo.cpuScore,
+      cpuTier: cpuInfo.tier,
+      cpuRamGb: cpuRamMb !== null ? Math.round(cpuRamMb / 1024) : null,
       latencyBonus,
       rankScore,
       rtxSeries: gpuInfo.series,
@@ -272,7 +363,13 @@ class VastApiClient {
     return this._request('/users/current/');
   }
 
-  async searchApprovedOffers({ requiredDiskGb, maxDph = 0.10, requireKvm = false, excludedMachineIds = null }) {
+  async searchApprovedOffers({
+    requiredDiskGb,
+    maxDph = 0.10,
+    requireKvm = false,
+    requireStrongCpu = false,
+    excludedMachineIds = null,
+  }) {
     const query = {
       verified: { eq: true },
       rentable: { eq: true },
@@ -284,12 +381,15 @@ class VastApiClient {
       inet_down: { gte: 200 },
       inet_up: { gte: 60 },
       disk_bw: { gte: 350 },
+      pcie_bw: { gte: 4.5 },
+      cpu_cores_effective: { gte: requireStrongCpu ? 8 : 6 },
+      cpu_ram: { gte: requireStrongCpu ? 14500 : 11500 },
       inet_up_cost: { lte: 0.03 },
       inet_down_cost: { lte: 0.03 },
       direct_port_count: { gte: 4 },
       dph_total: { lte: Number((maxDph * 1.15).toFixed(3)) }, // margem na busca inicial; filtro exato pos-calculo de disco
       order: [['dph_total', 'asc']],
-      limit: 120,
+      limit: 160,
       allocated_storage: requiredDiskGb,
     };
 
@@ -304,6 +404,7 @@ class VastApiClient {
       requiredDiskGb,
       maxDph,
       requireKvm,
+      requireStrongCpu,
       excludedMachineIds,
     });
   }
@@ -372,6 +473,7 @@ module.exports = {
   isBlockedGeolocation,
   getGeoLatencyBonus,
   classifyRtxGpu,
+  classifyGamingCpu,
   isDriverCompatible,
   calculateEffectiveDph,
   filterAndRankOffers,
