@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { LAUNCHER_ROOT, loadConfig, ensureSshKeyPair } = require('./config-store');
 const { VastApiClient, calculateRequiredDiskGb } = require('./vast-api');
+const { analyzeSteamGameRequirements, PROFILE_META } = require('./game-profile-advisor');
 const { getRcloneConfigBase64, syncVmScriptsToDrive } = require('./rclone-service');
 const { findPeerIpByHostname } = require('./tailscale-service');
 const { runRemoteSshCommand, readRemoteBootStatus } = require('./ssh-service');
@@ -71,6 +72,7 @@ class SessionManager extends EventEmitter {
       error: null,
       setupMode: false,
       streamEngine: 'steam_link',
+      hardwareProfile: 'balanced',
       game: null,
       offer: null,
       instanceId: null,
@@ -129,7 +131,7 @@ class SessionManager extends EventEmitter {
    * Inicia uma sessao completa de 1 clique para um jogo do catalogo,
    * ou sobe uma maquina limpa no Modo Pareamento Inicial (setupMode = true).
    */
-  async startSession({ game = null, setupMode = false, overrideKvm = null } = {}) {
+  async startSession({ game = null, setupMode = false, overrideKvm = null, hardwareProfile = null } = {}) {
     if (this.hasActiveInstance() || ['searching', 'provisioning'].includes(this.state.phase)) {
       throw new Error('Já existe uma sessão em andamento.');
     }
@@ -157,7 +159,35 @@ class SessionManager extends EventEmitter {
     const requireKvm = overrideKvm !== null
       ? Boolean(overrideKvm)
       : String(cfg.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
-    const requireStrongCpu = String(cfg.REQUIRE_STRONG_CPU || 'true').toLowerCase() === 'true';
+
+    // Determina o perfil de hardware (nunca altera MAX_DPH_USD definido pelo usuario!)
+    let requestedProfile = String(
+      hardwareProfile ||
+      game?.hardware_profile ||
+      cfg.DEFAULT_HARDWARE_PROFILE ||
+      'auto'
+    ).toLowerCase();
+
+    let resolvedProfile = requestedProfile;
+    let autoReason = '';
+    if (setupMode) {
+      resolvedProfile = 'economy';
+    } else if (requestedProfile === 'auto' || !PROFILE_META[requestedProfile]) {
+      this._emitUpdate({
+        phase: 'searching',
+        percent: 4,
+        setupMode,
+        streamEngine,
+        game,
+        message: `Lendo requisitos oficiais de "${game?.name || game?.appid}" na Steam para escolher o perfil ideal...`,
+      });
+      const advice = await analyzeSteamGameRequirements(game.appid);
+      resolvedProfile = advice.profile || 'balanced';
+      autoReason = advice.reason || '';
+    }
+
+    const requireStrongCpu = resolvedProfile === 'cpu_focus';
+    const profileLabel = PROFILE_META[resolvedProfile]?.label || resolvedProfile;
 
     const requiredDiskGb = setupMode ? 32 : calculateRequiredDiskGb(game.size_gb || 10);
     const shortId = crypto.randomBytes(2).toString('hex');
@@ -169,9 +199,12 @@ class SessionManager extends EventEmitter {
         percent: 8,
         setupMode,
         streamEngine,
+        hardwareProfile: resolvedProfile,
         game,
         tailscaleHostname,
-        message: `Buscando GPU RTX de menor ping (Brasil/Miami/Costa Leste) até US$ ${maxDph.toFixed(2)}/h (${requiredDiskGb} GB NVMe)...`,
+        message:
+          `[${profileLabel}] Buscando melhor máquina até US$ ${maxDph.toFixed(2)}/h (${requiredDiskGb} GB NVMe)` +
+          `${autoReason ? ` • ${autoReason}` : ''}...`,
       });
 
       // Prepara credenciais SSH e rclone antes de alugar a maquina (evita gastar segundos cobrados)
@@ -186,14 +219,15 @@ class SessionManager extends EventEmitter {
         maxDph,
         requireKvm,
         requireStrongCpu,
+        hardwareProfile: resolvedProfile,
         excludedMachineIds: this._failedMachineIds,
       });
 
       if (offers.length === 0) {
         throw new Error(
-          `Nenhuma oferta RTX encontrada dentro do teto de US$ ${maxDph.toFixed(2)}/h com driver compatível, ` +
-          `CPU moderna${requireStrongCpu ? ' (Modo CPU Forte, >= 16 GB RAM)' : ''} e ${requiredDiskGb} GB livres${requireKvm ? ' (Modo KVM ativo)' : ''}. ` +
-          'Tente elevar levemente o teto ou desativar o Modo CPU Forte nas Configurações.'
+          `Nenhuma oferta encontrada no perfil ${profileLabel} dentro do teto de US$ ${maxDph.toFixed(2)}/h ` +
+          `(${requiredDiskGb} GB livres${requireKvm ? ', Modo KVM ativo' : ''}). ` +
+          'Tente subir levemente o teto ou alternar o perfil do jogo (ex.: Equilibrado ou Econômico).'
         );
       }
 

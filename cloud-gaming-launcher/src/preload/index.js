@@ -8,7 +8,9 @@ contextBridge.exposeInMainWorld('cloudGaming', {
 
   runDiagnostics: () => ipcRenderer.invoke('diagnostics:run'),
   listCloudCatalog: () => ipcRenderer.invoke('catalog:list'),
+  setCloudGameProfile: (payload) => ipcRenderer.invoke('catalog:set-profile', payload),
   deleteCloudGame: (payload) => ipcRenderer.invoke('catalog:delete', payload),
+  previewBestOffer: (payload) => ipcRenderer.invoke('vast:preview-offer', payload),
 
   listLocalSteamGames: () => ipcRenderer.invoke('local-steam:list'),
   packLocalGame: (appId) => ipcRenderer.invoke('local-steam:pack', appId),

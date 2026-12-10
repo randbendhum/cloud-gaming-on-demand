@@ -3,46 +3,69 @@
 const VAST_API_HOST = 'https://console.vast.ai';
 const VAST_API_BASE = `${VAST_API_HOST}/api/v0`;
 
-// Ranking interno de desempenho real em jogos 1080p/1440p para placas NVIDIA RTX (NVENC obrigatorio)
-const RTX_GAMING_SCORE_RULES = [
-  { pattern: /\bRTX\s*5090\b/i, score: 100, series: 50 },
-  { pattern: /\bRTX\s*4090\b/i, score: 96, series: 40 },
-  { pattern: /\bRTX\s*5080\b/i, score: 90, series: 50 },
-  { pattern: /\bRTX\s*4080\s*SUPER\b/i, score: 86, series: 40 },
-  { pattern: /\bRTX\s*4080\b/i, score: 84, series: 40 },
-  { pattern: /\bRTX\s*5070\s*TI\b/i, score: 82, series: 50 },
-  { pattern: /\bRTX\s*4070\s*TI\s*SUPER\b/i, score: 80, series: 40 },
-  { pattern: /\bRTX\s*4070\s*TI\b/i, score: 77, series: 40 },
-  { pattern: /\bRTX\s*5070\b/i, score: 76, series: 50 },
-  { pattern: /\bRTX\s*4070\s*SUPER\b/i, score: 75, series: 40 },
-  { pattern: /\bRTX\s*3090\s*TI\b/i, score: 74, series: 30 },
-  { pattern: /\bRTX\s*3090\b/i, score: 73, series: 30 },
-  { pattern: /\bRTX\s*4070\b/i, score: 71, series: 40 },
-  { pattern: /\bRTX\s*3080\s*TI\b/i, score: 70, series: 30 },
-  { pattern: /\bRTX\s*3080\b/i, score: 68, series: 30 },
-  { pattern: /\bRTX\s*5060\s*TI\b/i, score: 64, series: 50 },
-  { pattern: /\bRTX\s*4060\s*TI\b/i, score: 60, series: 40 },
-  { pattern: /\bRTX\s*3070\s*TI\b/i, score: 59, series: 30 },
-  { pattern: /\bRTX\s*5060\b/i, score: 58, series: 50 },
-  { pattern: /\bRTX\s*3070\b/i, score: 57, series: 30 },
-  { pattern: /\bRTX\s*4060\b/i, score: 53, series: 40 },
-  { pattern: /\bRTX\s*3060\s*TI\b/i, score: 52, series: 30 },
-  { pattern: /\bRTX\s*2080\s*TI\b/i, score: 56, series: 20 },
-  { pattern: /\bRTX\s*2080\s*SUPER\b/i, score: 51, series: 20 },
-  { pattern: /\bRTX\s*2080\b/i, score: 49, series: 20 },
-  { pattern: /\bRTX\s*3060\b/i, score: 45, series: 30 },
-  { pattern: /\bRTX\s*2070\s*(?:SUPER|S)\b/i, score: 46, series: 20 },
-  { pattern: /\bRTX\s*2070\b/i, score: 42, series: 20 },
-  { pattern: /\bRTX\s*2060\s*(?:SUPER|S)\b/i, score: 41, series: 20 },
-  { pattern: /\bRTX\s*2060\b/i, score: 38, series: 20 },
-  // Placas profissionais Ada/Ampere com NVENC completo (ótimos achados baratos na Vast.ai!)
-  { pattern: /\bRTX\s*6000\s*ADA\b/i, score: 92, series: 40 },
-  { pattern: /\bRTX\s*5000\s*ADA\b/i, score: 82, series: 40 },
-  { pattern: /\bRTX\s*4000\s*ADA\b/i, score: 66, series: 40 },
-  { pattern: /\bRTX\s*A6000\b/i, score: 73, series: 30 },
-  { pattern: /\bRTX\s*A5000\b/i, score: 66, series: 30 },
-  { pattern: /\bRTX\s*A4000\b/i, score: 52, series: 30 },
+// Ranking interno de desempenho real em jogos 1080p/1440p para placas NVIDIA com NVENC (RTX, GTX e Quadro)
+const GPU_GAMING_SCORE_RULES = [
+  { pattern: /\bRTX\s*5090\b/i, score: 100, series: 50, family: 'rtx' },
+  { pattern: /\bRTX\s*4090\b/i, score: 96, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*5080\b/i, score: 90, series: 50, family: 'rtx' },
+  { pattern: /\bRTX\s*4080\s*SUPER\b/i, score: 86, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*4080\b/i, score: 84, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*5070\s*TI\b/i, score: 82, series: 50, family: 'rtx' },
+  { pattern: /\bRTX\s*4070\s*TI\s*SUPER\b/i, score: 80, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*4070\s*TI\b/i, score: 77, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*5070\b/i, score: 76, series: 50, family: 'rtx' },
+  { pattern: /\bRTX\s*4070\s*(?:SUPER|S)\b/i, score: 75, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*3090\s*TI\b/i, score: 74, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*3090\b/i, score: 73, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*4070\b/i, score: 71, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*3080\s*TI\b/i, score: 70, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*3080\b/i, score: 68, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*5060\s*TI\b/i, score: 64, series: 50, family: 'rtx' },
+  { pattern: /\bRTX\s*4060\s*TI\b/i, score: 60, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*3070\s*TI\b/i, score: 59, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*5060\b/i, score: 58, series: 50, family: 'rtx' },
+  { pattern: /\bRTX\s*3070\b/i, score: 57, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*4060\b/i, score: 53, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*3060\s*TI\b/i, score: 52, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*2080\s*TI\b/i, score: 56, series: 20, family: 'rtx' },
+  { pattern: /\bRTX\s*2080\s*(?:SUPER|S)\b/i, score: 51, series: 20, family: 'rtx' },
+  { pattern: /\bRTX\s*2080\b/i, score: 49, series: 20, family: 'rtx' },
+  { pattern: /\bRTX\s*3060\b/i, score: 45, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*2070\s*(?:SUPER|S)\b/i, score: 46, series: 20, family: 'rtx' },
+  { pattern: /\bRTX\s*2070\b/i, score: 42, series: 20, family: 'rtx' },
+  { pattern: /\bRTX\s*2060\s*(?:SUPER|S)\b/i, score: 41, series: 20, family: 'rtx' },
+  { pattern: /\bRTX\s*2060\b/i, score: 38, series: 20, family: 'rtx' },
+  // Placas profissionais Ada/Ampere/Turing com NVENC completo
+  { pattern: /\bRTX\s*6000\s*ADA\b/i, score: 92, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*5000\s*ADA\b/i, score: 82, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*4000\s*ADA\b/i, score: 66, series: 40, family: 'rtx' },
+  { pattern: /\bRTX\s*A6000\b/i, score: 73, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*A5000\b/i, score: 66, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*A4000\b/i, score: 52, series: 30, family: 'rtx' },
+  { pattern: /\bRTX\s*A2000\b/i, score: 40, series: 30, family: 'rtx' },
+  { pattern: /\bQ(?:uadro)?\s*RTX\s*5000\b/i, score: 48, series: 20, family: 'rtx' },
+  { pattern: /\bQ(?:uadro)?\s*RTX\s*4000\b/i, score: 42, series: 20, family: 'rtx' },
+  { pattern: /\bL4\b/i, score: 50, series: 40, family: 'rtx' },
+  // Linha GTX (Turing 16xx + Pascal 10xx) com NVENC — ideal para jogos focados em CPU (Victoria 3, Songs of Syx, KSP) e modo Economico
+  { pattern: /\bGTX\s*1080\s*TI\b/i, score: 46, series: 10, family: 'gtx' },
+  { pattern: /\bGTX\s*TITAN\s*X[p]?\b/i, score: 44, series: 10, family: 'gtx' },
+  { pattern: /\bGTX\s*1080\b/i, score: 40, series: 10, family: 'gtx' },
+  { pattern: /\bGTX\s*1660\s*TI\b/i, score: 39, series: 16, family: 'gtx' },
+  { pattern: /\bGTX\s*1660\s*(?:SUPER|S)\b/i, score: 38, series: 16, family: 'gtx' },
+  { pattern: /\bGTX\s*1070\s*TI\b/i, score: 37, series: 10, family: 'gtx' },
+  { pattern: /\bGTX\s*1660\b/i, score: 35, series: 16, family: 'gtx' },
+  { pattern: /\bGTX\s*1070\b/i, score: 34, series: 10, family: 'gtx' },
+  { pattern: /\bGTX\s*1650\s*(?:SUPER|S)\b/i, score: 31, series: 16, family: 'gtx' },
+  { pattern: /\bGTX\s*1060\b/i, score: 28, series: 10, family: 'gtx' },
+  { pattern: /\bGTX\s*1650\b/i, score: 26, series: 16, family: 'gtx' },
+  // Linha Quadro Pascal/Turing com NVENC (muito baratas na Vast.ai para jogos 2D/simulacao leve)
+  { pattern: /\bQuadro\s*P4000\b/i, score: 33, series: 10, family: 'quadro' },
+  { pattern: /\bQuadro\s*T1000\b/i, score: 27, series: 16, family: 'quadro' },
+  { pattern: /\bQuadro\s*T600\b/i, score: 24, series: 16, family: 'quadro' },
+  { pattern: /\bQuadro\s*P2[02]00\b/i, score: 24, series: 10, family: 'quadro' },
 ];
+
+const VALID_HARDWARE_PROFILES = new Set(['cpu_focus', 'balanced', 'gpu_focus', 'economy']);
 
 /**
  * Calcula espaco em disco NVMe necessario (formula da especificacao: size_gb * 1.4 + 25 GB).
@@ -112,22 +135,32 @@ function getGeoLatencyBonus(geolocation) {
   return -18;
 }
 
-function classifyRtxGpu(gpuName) {
+function classifyGamingGpu(gpuName) {
   const name = String(gpuName || '').trim();
-  if (!name) return { isSupported: false, score: 0, series: 0 };
+  if (!name) return { isSupported: false, score: 0, series: 0, family: 'none', isLaptop: false };
   const isLaptop = /\b(laptop|mobile|max-q)\b/i.test(name);
 
-  for (const rule of RTX_GAMING_SCORE_RULES) {
+  for (const rule of GPU_GAMING_SCORE_RULES) {
     if (rule.pattern.test(name)) {
-      const adjustedScore = isLaptop ? Math.max(35, rule.score - 8) : rule.score;
-      return { isSupported: true, score: adjustedScore, series: rule.series, isLaptop };
+      const adjustedScore = isLaptop ? Math.max(20, rule.score - 8) : rule.score;
+      return {
+        isSupported: true,
+        score: adjustedScore,
+        series: rule.series,
+        family: rule.family,
+        isLaptop,
+      };
     }
   }
-  return { isSupported: false, score: 0, series: 0, isLaptop: false };
+  return { isSupported: false, score: 0, series: 0, family: 'none', isLaptop: false };
+}
+
+function classifyRtxGpu(gpuName) {
+  return classifyGamingGpu(gpuName);
 }
 
 function isDriverCompatible(gpuName, driverVersion) {
-  const gpu = classifyRtxGpu(gpuName);
+  const gpu = classifyGamingGpu(gpuName);
   if (!gpu.isSupported) return false;
   const major = parseDriverMajorVersion(driverVersion);
   if (gpu.series >= 50) return major >= 570;
@@ -135,14 +168,17 @@ function isDriverCompatible(gpuName, driverVersion) {
 }
 
 /**
- * Classifica o processador (CPU) da oferta para jogos pesados de estrategia/simulacao (ex.: Victoria 3).
+ * Classifica o processador (CPU) da oferta para jogos pesados de estrategia/simulacao (ex.: Victoria 3, Songs of Syx).
  * Bloqueia CPUs antigas de 4 nucleos / baixo IPC (i7-7700, Celeron, Pentium, Ryzen 1000, Xeon v1/v2)
- * e pontua arquiteturas modernas (Zen 3/4/5 e Intel 12a-14a Gen).
+ * e pontua arquiteturas modernas (Zen 2/3/4/5 e Intel 9a K / 10a-14a Gen) + bonus de clock GHz.
  */
 function classifyGamingCpu(offer = {}) {
   const rawName = offer.cpu_name != null ? String(offer.cpu_name).trim() : '';
+  const ghz = Number(offer.cpu_ghz || 0);
+  const ghzBonus = ghz >= 4.4 ? 8 : (ghz >= 3.8 ? 5 : (ghz >= 3.4 ? 2 : 0));
+
   if (!rawName) {
-    return { isBlocked: false, isStrong: true, tier: 'unknown', cpuScore: 0 };
+    return { isBlocked: false, isStrong: true, tier: 'unknown', cpuScore: 0, ghzBonus };
   }
 
   // 1. Bloqueio permanente de processadores obsoletos que causam gargalo severo
@@ -155,7 +191,7 @@ function classifyGamingCpu(offer = {}) {
     /\bEPYC\s+7\d{2}1\b/i.test(rawName) ||            // EPYC Naples Zen 1
     (/\bXeon.*\bE[357]-?\d{4}\b/i.test(rawName) && !/\bv[3456]\b/i.test(rawName)) // Xeon v1/v2 (2011-2013)
   ) {
-    return { isBlocked: true, isStrong: false, tier: 'blocked', cpuScore: -100 };
+    return { isBlocked: true, isStrong: false, tier: 'blocked', cpuScore: -100, ghzBonus: 0 };
   }
 
   // 2. Tier S+ (Zen 4 / Zen 5 / Intel 13a-14a Gen / Core Ultra)
@@ -166,38 +202,39 @@ function classifyGamingCpu(offer = {}) {
     /\bi[579]-1[34]\d{3}/i.test(rawName) ||
     /\bCore.*Ultra\s+[579]/i.test(rawName)
   ) {
-    return { isBlocked: false, isStrong: true, tier: 'S+', cpuScore: 28 };
+    return { isBlocked: false, isStrong: true, tier: 'S+', cpuScore: 28, ghzBonus };
   }
 
   // 3. Tier S (Zen 3 Ryzen 5000 / EPYC Milan 7xx3 / Intel 12a Gen Alder Lake)
   if (
     /\bRyzen\s+[579]\s+5\d{3}/i.test(rawName) ||
     /\bThreadripper\s+(PRO\s+)?5\d{3}/i.test(rawName) ||
-    /\bEPYC\s+7\d{2}3[A-Z]*\b/i.test(rawName) ||
+    /\bEPYC\s+7[0-9A-Z]{2}3[A-Z]*\b/i.test(rawName) ||
     /\bi[579]-12\d{3}/i.test(rawName)
   ) {
-    return { isBlocked: false, isStrong: true, tier: 'S', cpuScore: 22 };
+    return { isBlocked: false, isStrong: true, tier: 'S', cpuScore: 22, ghzBonus };
   }
 
-  // 4. Tier A (Zen 2 Ryzen 3000 / EPYC Rome 7xx2 / Intel 10a-11a Gen / Xeon Ice Lake+)
+  // 4. Tier A (Zen 2 Ryzen 3000 / EPYC Rome 7xx2 / 7K62 / Intel 9900K/9700K/10a-11a Gen / Xeon Ice Lake+)
   if (
     /\bRyzen\s+[579]\s+3\d{3}/i.test(rawName) ||
     /\bThreadripper\s+(PRO\s+)?3\d{3}/i.test(rawName) ||
-    /\bEPYC\s+7\d{2}2[A-Z]*\b/i.test(rawName) ||
+    /\bEPYC\s+7[0-9A-Z]{2}2[A-Z]*\b/i.test(rawName) ||
     /\bi[579]-1[01]\d{3}/i.test(rawName) ||
+    /\bi[79]-9[79]00[A-Z]*\b/i.test(rawName) ||
     /\bXeon.*(Platinum|Gold)\s+[865][345]\d{2}/i.test(rawName) ||
     /\bXeon\s+w[3579]-/i.test(rawName)
   ) {
-    return { isBlocked: false, isStrong: true, tier: 'A', cpuScore: 12 };
+    return { isBlocked: false, isStrong: true, tier: 'A', cpuScore: 12, ghzBonus };
   }
 
   // 5. Tier C Legacy Server (Xeon E5 v3/v4 Haswell/Broadwell 2014-2016 de baixo clock single-core)
   if (/\bXeon.*\bE[57]-\d{4}\s*v[34]\b/i.test(rawName) || /\bXeon.*\b(Bronze|Silver)\b/i.test(rawName)) {
-    return { isBlocked: false, isStrong: false, tier: 'C', cpuScore: -15 };
+    return { isBlocked: false, isStrong: false, tier: 'C', cpuScore: -15, ghzBonus: 0 };
   }
 
-  // 6. Tier B Intermediario (Intel 8a/9a Gen, Ryzen 2000, Xeon Gold Skylake/Cascade)
-  return { isBlocked: false, isStrong: false, tier: 'B', cpuScore: 2 };
+  // 6. Tier B Intermediario (Intel 8a/9a Gen comuns, Ryzen 2000, Xeon W-21xx/Gold Skylake)
+  return { isBlocked: false, isStrong: false, tier: 'B', cpuScore: 2, ghzBonus };
 }
 
 function normalizeCpuRamMb(rawCpuRam) {
@@ -238,11 +275,19 @@ function filterAndRankOffers(offers, options = {}) {
     minPcieBw = 4.5,
     requireKvm = false,
     requireStrongCpu = false,
+    hardwareProfile = null,
     excludedMachineIds = null,
   } = options;
 
-  const minCpuRamMb = requireStrongCpu ? 14500 : 11500;
-  const minCpuCores = requireStrongCpu ? 8 : 6;
+  const profile = VALID_HARDWARE_PROFILES.has(String(hardwareProfile || '').toLowerCase())
+    ? String(hardwareProfile).toLowerCase()
+    : 'balanced';
+
+  const mustBeStrongCpu = profile === 'cpu_focus' || Boolean(requireStrongCpu);
+  const minCpuRamMb = profile === 'economy'
+    ? 7500
+    : (mustBeStrongCpu || profile === 'gpu_focus' ? 14000 : 11500);
+  const minCpuCores = profile === 'economy' ? 4 : 6;
 
   if (!Array.isArray(offers)) return [];
   const excludedSet = excludedMachineIds instanceof Set
@@ -270,41 +315,63 @@ function filterAndRankOffers(offers, options = {}) {
 
     const cpuInfo = classifyGamingCpu(offer);
     if (cpuInfo.isBlocked) continue;
-    if (requireStrongCpu && !cpuInfo.isStrong) continue;
+    if (mustBeStrongCpu && !cpuInfo.isStrong) continue;
 
-    // Custo de trafego de saida (streaming de video) ate US$ 0,01/GB
+    // Custo de trafego de saida (streaming de video)
     const upCost = Number(offer.inet_up_cost ?? 0);
     const downCost = Number(offer.inet_down_cost ?? 0);
     if (upCost > maxInetCostPerGb || downCost > maxInetCostPerGb) continue;
 
     if (requireKvm && !offer.vms_enabled) continue;
 
-    const gpuInfo = classifyRtxGpu(offer.gpu_name);
+    const gpuInfo = classifyGamingGpu(offer.gpu_name);
     if (!gpuInfo.isSupported) continue;
     if (!isDriverCompatible(offer.gpu_name, offer.driver_version)) continue;
+
+    // Filtragem de familia de GPU conforme perfil de hardware
+    if (profile === 'gpu_focus' && (gpuInfo.family !== 'rtx' || gpuInfo.score < 45)) continue;
+    if (profile === 'balanced' && gpuInfo.family !== 'rtx' && gpuInfo.score < 34) continue;
 
     const effectiveDph = calculateEffectiveDph(offer, requiredDiskGb);
     if (effectiveDph > maxDph) continue;
 
     const latencyBonus = getGeoLatencyBonus(offer.geolocation);
-    const rankScore = gpuInfo.score + latencyBonus + cpuInfo.cpuScore;
+    let rankScore;
+    if (profile === 'cpu_focus') {
+      // Jogos de estrategia/simulacao (Vic3, Songs of Syx, KSP): CPU Single-Core + Clock dominam, GTX/Quadro/RTX aceitas!
+      rankScore = (cpuInfo.cpuScore * 3.0) + (cpuInfo.ghzBonus * 2.0) + (latencyBonus * 1.1) + (gpuInfo.score * 0.25);
+    } else if (profile === 'gpu_focus') {
+      // Jogos graficos AAA / 1440p: GPU RTX forte em primeiro lugar
+      rankScore = (gpuInfo.score * 1.5) + latencyBonus + (cpuInfo.cpuScore * 0.8);
+    } else if (profile === 'economy') {
+      // Jogos 2D / leves: menor preco/hora + ping baixo + CPU decente (aceita GTX/Quadro baratas)
+      rankScore = (latencyBonus * 1.2) + (cpuInfo.cpuScore * 1.2) + cpuInfo.ghzBonus + (gpuInfo.score * 0.2) - (effectiveDph * 350);
+    } else {
+      // Equilibrado
+      rankScore = gpuInfo.score + latencyBonus + (cpuInfo.cpuScore * 1.2) + cpuInfo.ghzBonus;
+    }
 
     approved.push({
       ...offer,
       effectiveDph,
       gamingScore: gpuInfo.score,
+      gpuFamily: gpuInfo.family,
       cpuScore: cpuInfo.cpuScore,
       cpuTier: cpuInfo.tier,
       cpuRamGb: cpuRamMb !== null ? Math.round(cpuRamMb / 1024) : null,
       latencyBonus,
-      rankScore,
+      rankScore: Number(rankScore.toFixed(2)),
+      hardwareProfile: profile,
       rtxSeries: gpuInfo.series,
     });
   }
 
-  // Ordenacao: Melhor combinacao (GPU + Proximidade/Ping) -> Maior download -> Menor preco/hora
+  // Ordenacao: Melhor pontuacao para o perfil -> Menor preco/hora (no modo cpu_focus/economy) ou maior GPU -> Maior banda
   approved.sort((a, b) => {
     if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
+    if (profile === 'cpu_focus' || profile === 'economy') {
+      if (a.effectiveDph !== b.effectiveDph) return a.effectiveDph - b.effectiveDph;
+    }
     if (b.gamingScore !== a.gamingScore) return b.gamingScore - a.gamingScore;
     const downDiff = Number(b.inet_down || 0) - Number(a.inet_down || 0);
     if (Math.abs(downDiff) >= 250) return downDiff;
@@ -368,8 +435,17 @@ class VastApiClient {
     maxDph = 0.10,
     requireKvm = false,
     requireStrongCpu = false,
+    hardwareProfile = null,
     excludedMachineIds = null,
   }) {
+    const profile = VALID_HARDWARE_PROFILES.has(String(hardwareProfile || '').toLowerCase())
+      ? String(hardwareProfile).toLowerCase()
+      : 'balanced';
+    const minCores = profile === 'economy' ? 4 : 6;
+    const minRam = profile === 'economy'
+      ? 7500
+      : (profile === 'cpu_focus' || profile === 'gpu_focus' || requireStrongCpu ? 14000 : 11500);
+
     const query = {
       verified: { eq: true },
       rentable: { eq: true },
@@ -382,14 +458,14 @@ class VastApiClient {
       inet_up: { gte: 60 },
       disk_bw: { gte: 350 },
       pcie_bw: { gte: 4.5 },
-      cpu_cores_effective: { gte: requireStrongCpu ? 8 : 6 },
-      cpu_ram: { gte: requireStrongCpu ? 14500 : 11500 },
+      cpu_cores_effective: { gte: minCores },
+      cpu_ram: { gte: minRam },
       inet_up_cost: { lte: 0.03 },
       inet_down_cost: { lte: 0.03 },
       direct_port_count: { gte: 4 },
       dph_total: { lte: Number((maxDph * 1.15).toFixed(3)) }, // margem na busca inicial; filtro exato pos-calculo de disco
       order: [['dph_total', 'asc']],
-      limit: 160,
+      limit: 180,
       allocated_storage: requiredDiskGb,
     };
 
@@ -405,6 +481,7 @@ class VastApiClient {
       maxDph,
       requireKvm,
       requireStrongCpu,
+      hardwareProfile: profile,
       excludedMachineIds,
     });
   }
@@ -472,6 +549,7 @@ module.exports = {
   extractCountryCode,
   isBlockedGeolocation,
   getGeoLatencyBonus,
+  classifyGamingGpu,
   classifyRtxGpu,
   classifyGamingCpu,
   isDriverCompatible,

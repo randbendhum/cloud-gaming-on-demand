@@ -9,8 +9,9 @@ const {
   resolveExecutablePaths,
   ensureSshKeyPair,
 } = require('./config-store');
-const { VastApiClient } = require('./vast-api');
-const { getCatalog, checkCloudAuthState, resolveRcloneConfigPath, deleteCloudGame } = require('./rclone-service');
+const { VastApiClient, calculateRequiredDiskGb } = require('./vast-api');
+const { getCatalog, checkCloudAuthState, resolveRcloneConfigPath, deleteCloudGame, updateCloudGameProfile } = require('./rclone-service');
+const { analyzeSteamGameRequirements } = require('./game-profile-advisor');
 const { getTailscaleStatus } = require('./tailscale-service');
 const { listInstalledSteamGames, packAndUploadSteamGame } = require('./game-packer');
 const { SessionManager } = require('./session-manager');
@@ -202,7 +203,74 @@ function registerIpcHandlers() {
     const cfg = loadConfig();
     const { rcloneBin } = resolveExecutablePaths(cfg);
     if (!rcloneBin) return [];
-    return getCatalog(cfg);
+    const games = await getCatalog(cfg);
+    // Enriquece cada jogo com a analise automatica de requisitos oficiais da Steam (em cache local)
+    const enriched = await Promise.all(
+      games.map(async (g) => {
+        const advice = await analyzeSteamGameRequirements(g.appid).catch(() => null);
+        return {
+          ...g,
+          hardware_profile: g.hardware_profile || 'auto',
+          recommended_profile: advice?.profile || 'balanced',
+          profile_reason: g.profile_reason || advice?.reason || '',
+        };
+      })
+    );
+    return enriched;
+  });
+
+  ipcMain.handle('catalog:set-profile', async (_e, { appId, hardwareProfile } = {}) => {
+    const cfg = loadConfig();
+    const advice = await analyzeSteamGameRequirements(appId).catch(() => null);
+    return updateCloudGameProfile(appId, hardwareProfile || 'auto', {
+      autoReason: advice?.reason || null,
+      cfg,
+    });
+  });
+
+  ipcMain.handle('vast:preview-offer', async (_e, { hardwareProfile = 'auto', sizeGb = 15, appId = null } = {}) => {
+    const cfg = loadConfig();
+    if (!cfg.VAST_API_KEY) throw new Error('Configure sua VAST_API_KEY nas Configurações primeiro.');
+    let resolved = String(hardwareProfile || cfg.DEFAULT_HARDWARE_PROFILE || 'auto').toLowerCase();
+    let reason = '';
+    if (resolved === 'auto') {
+      if (appId) {
+        const advice = await analyzeSteamGameRequirements(appId).catch(() => null);
+        resolved = advice?.profile || 'cpu_focus';
+        reason = advice?.reason || '';
+      } else {
+        resolved = 'cpu_focus';
+      }
+    }
+    const maxDph = Number(cfg.MAX_DPH_USD || 0.10);
+    const requireKvm = String(cfg.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
+    const requiredDiskGb = calculateRequiredDiskGb(sizeGb);
+    const vast = new VastApiClient(cfg.VAST_API_KEY);
+    const offers = await vast.searchApprovedOffers({
+      requiredDiskGb,
+      maxDph,
+      requireKvm,
+      hardwareProfile: resolved,
+    });
+    return {
+      profile: resolved,
+      reason,
+      maxDph,
+      totalFound: offers.length,
+      top: offers.slice(0, 3).map((o) => ({
+        id: o.id,
+        gpu_name: o.gpu_name,
+        gpuFamily: o.gpuFamily,
+        cpu_name: o.cpu_name || 'CPU',
+        cpuTier: o.cpuTier,
+        cpuCores: Math.round(o.cpu_cores_effective || 0),
+        cpuGhz: o.cpu_ghz ? Number(o.cpu_ghz).toFixed(1) : '',
+        cpuRamGb: o.cpuRamGb,
+        geolocation: o.geolocation || '',
+        effectiveDph: o.effectiveDph,
+        rankScore: o.rankScore,
+      })),
+    };
   });
 
   ipcMain.handle('local-steam:list', () => listInstalledSteamGames(loadConfig()));

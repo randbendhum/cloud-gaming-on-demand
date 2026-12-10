@@ -167,6 +167,29 @@ async function deleteCloudGame(appId, { deleteSaves = false, cfg = loadConfig() 
   return { ok: true, appid: cleanId, remaining: updated.length };
 }
 
+/**
+ * Salva o perfil de hardware escolhido (ou auto-detectado) de um jogo no catalog.json do Google Drive.
+ */
+async function updateCloudGameProfile(appId, hardwareProfile, { autoReason = null, cfg = loadConfig() } = {}) {
+  const cleanId = String(appId || '').trim();
+  const catalog = await getCatalog(cfg);
+  let found = false;
+  const updated = catalog.map((g) => {
+    if (String(g.appid) !== cleanId) return g;
+    found = true;
+    return {
+      ...g,
+      hardware_profile: hardwareProfile || 'auto',
+      ...(autoReason != null ? { profile_reason: autoReason } : {}),
+    };
+  });
+  if (!found) {
+    throw new Error(`Jogo AppID ${cleanId} não encontrado no catálogo na nuvem.`);
+  }
+  await saveCatalog(updated, cfg);
+  return updated.find((g) => String(g.appid) === cleanId);
+}
+
 async function checkCloudAuthState(cfg = loadConfig()) {
   const { rcloneBin } = resolveExecutablePaths(cfg);
   if (!rcloneBin) {
@@ -285,6 +308,7 @@ module.exports = {
   getCatalog,
   saveCatalog,
   deleteCloudGame,
+  updateCloudGameProfile,
   checkCloudAuthState,
   syncVmScriptsToDrive,
   uploadArchiveWithProgress,

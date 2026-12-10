@@ -57,6 +57,7 @@ const TEXT_CFG_KEYS = [
   'DOCKER_IMAGE',
   'RCLONE_REMOTE',
   'MAX_DPH_USD',
+  'DEFAULT_HARDWARE_PROFILE',
   'STREAM_ENGINE',
   'STREAM_RESOLUTION',
   'STREAM_FPS',
@@ -74,7 +75,6 @@ const BOOL_CFG_KEYS = [
   'STREAM_FULLSCREEN',
   'BIG_PICTURE_MODE',
   'REQUIRE_KVM_MODE',
-  'REQUIRE_STRONG_CPU',
 ];
 
 async function loadSettingsIntoForm() {
@@ -90,8 +90,11 @@ async function loadSettingsIntoForm() {
 
   document.getElementById('quickKvmToggle').checked =
     String(currentConfig.REQUIRE_KVM_MODE || 'false').toLowerCase() === 'true';
-  document.getElementById('quickCpuToggle').checked =
-    String(currentConfig.REQUIRE_STRONG_CPU || 'true').toLowerCase() === 'true';
+
+  const quickProfile = document.getElementById('quickProfileSelect');
+  if (quickProfile) {
+    quickProfile.value = currentConfig.DEFAULT_HARDWARE_PROFILE || 'auto';
+  }
 
   const quickEngine = document.getElementById('quickEngineSelect');
   if (quickEngine) {
@@ -274,6 +277,13 @@ async function refreshCloudCatalog() {
   empty.classList.add('hidden');
   const busy = !['idle', 'error'].includes(sessionState.phase);
 
+  const profileNames = {
+    cpu_focus: '🧠 Foco CPU',
+    balanced: '⚖️ Equilibrado',
+    gpu_focus: '🎨 Foco GPU',
+    economy: '💰 Econômico',
+  };
+
   grid.innerHTML = cloudCatalog
     .map((game) => {
       const sizeGb = Number(game.size_gb || 0).toFixed(1);
@@ -281,6 +291,10 @@ async function refreshCloudCatalog() {
       const platformLabel = game.platform === 'linux_native'
         ? '🐧 Linux nativo'
         : (game.platform === 'windows_proton' ? '🪟 Windows (Proton)' : '');
+      const savedProf = game.hardware_profile || 'auto';
+      const recProf = game.recommended_profile || 'balanced';
+      const recLabel = profileNames[recProf] || recProf;
+      const reasonText = game.profile_reason || '';
       return `
         <article class="game-card">
           <div class="game-cover-wrap">
@@ -293,6 +307,16 @@ async function refreshCloudCatalog() {
               <div class="game-title">${escapeHtml(game.name)}</div>
               <div class="game-meta">AppID ${escapeHtml(game.appid)} • Disco VM: ${diskReq} GB${platformLabel ? ` • ${platformLabel}` : ''}</div>
             </div>
+            <div class="game-profile-picker">
+              <select class="game-profile-select" data-appid="${escapeHtml(game.appid)}" ${busy ? 'disabled' : ''}>
+                <option value="auto" ${savedProf === 'auto' ? 'selected' : ''}>🤖 Auto (${escapeHtml(recLabel)})</option>
+                <option value="cpu_focus" ${savedProf === 'cpu_focus' ? 'selected' : ''}>🧠 Foco CPU (GTX + RTX)</option>
+                <option value="balanced" ${savedProf === 'balanced' ? 'selected' : ''}>⚖️ Equilibrado</option>
+                <option value="gpu_focus" ${savedProf === 'gpu_focus' ? 'selected' : ''}>🎨 Foco GPU (Só RTX)</option>
+                <option value="economy" ${savedProf === 'economy' ? 'selected' : ''}>💰 Econômico (GTX/Quadro)</option>
+              </select>
+              ${reasonText ? `<div class="game-profile-reason" title="${escapeHtml(reasonText)}">${escapeHtml(reasonText)}</div>` : ''}
+            </div>
             <button class="btn btn-primary btn-play" data-appid="${escapeHtml(game.appid)}" ${busy ? 'disabled' : ''}>
               ▶ Conectar (1 Clique)
             </button>
@@ -304,6 +328,21 @@ async function refreshCloudCatalog() {
       `;
     })
     .join('');
+
+  grid.querySelectorAll('.game-profile-select').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const appId = sel.dataset.appid;
+      const profile = sel.value;
+      const g = cloudCatalog.find((x) => String(x.appid) === String(appId));
+      if (g) g.hardware_profile = profile;
+      try {
+        await api.setCloudGameProfile({ appId, hardwareProfile: profile });
+        showToast(`Perfil de "${g?.name || appId}" salvo: ${profile === 'auto' ? 'Automático (Requisitos Steam)' : (profileNames[profile] || profile)}`, 'success');
+      } catch (err) {
+        showToast(`Erro ao salvar perfil: ${err.message}`, 'error');
+      }
+    });
+  });
 
   grid.querySelectorAll('.btn-delete-game').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -328,8 +367,10 @@ async function refreshCloudCatalog() {
       const game = cloudCatalog.find((g) => String(g.appid) === String(btn.dataset.appid));
       if (!game) return;
       const overrideKvm = document.getElementById('quickKvmToggle').checked;
+      const sel = grid.querySelector(`.game-profile-select[data-appid="${btn.dataset.appid}"]`);
+      const hardwareProfile = sel ? sel.value : (game.hardware_profile || 'auto');
       try {
-        await api.startSession({ game, setupMode: false, overrideKvm });
+        await api.startSession({ game, setupMode: false, overrideKvm, hardwareProfile });
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -509,9 +550,13 @@ function renderSessionDock(state) {
   document.getElementById('sessionProgressFill').style.width = `${sessionState.percent || 0}%`;
 
   const geoSuffix = sessionState.offer?.geolocation ? ` • ${sessionState.offer.geolocation}` : '';
+  const cpuShort = sessionState.offer?.cpu_name
+    ? ` • ${String(sessionState.offer.cpu_name).replace(/Intel\(R\) Core\(TM\)\s*|AMD\s*|Processor|\d+-Core/gi, '').trim()}`
+    : '';
+  const ramShort = sessionState.offer?.cpuRamGb ? ` (${sessionState.offer.cpuRamGb} GB)` : '';
   document.getElementById('metricGpu').textContent =
     sessionState.offer?.gpu_name
-      ? `${sessionState.offer.gpu_name}${geoSuffix}${sessionState.instanceId ? ` (#${sessionState.instanceId})` : ''}`
+      ? `${sessionState.offer.gpu_name}${cpuShort}${ramShort}${geoSuffix}${sessionState.instanceId ? ` (#${sessionState.instanceId})` : ''}`
       : '--';
 
   document.getElementById('metricRate').textContent = sessionState.offer?.effectiveDph
@@ -569,16 +614,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     showToast(`Motor alterado para: ${names[val] || val}`);
   });
 
-  // Toggle rapido do Modo CPU Forte
-  document.getElementById('quickCpuToggle').addEventListener('change', async (e) => {
-    const val = e.target.checked ? 'true' : 'false';
-    await api.saveConfig({ REQUIRE_STRONG_CPU: val });
-    document.getElementById('cfg_REQUIRE_STRONG_CPU').checked = e.target.checked;
-    showToast(
-      e.target.checked
-        ? 'Modo CPU Forte ativado: só Ryzen 3000+/Intel 10ª+ Gen com ≥ 16 GB RAM.'
-        : 'Modo CPU Forte desativado (CPUs antigas como i7-7700 continuam bloqueadas).'
-    );
+  // Seletor rapido de Perfil de Hardware na barra lateral + Previa ao vivo sem custo
+  document.getElementById('quickProfileSelect').addEventListener('change', async (e) => {
+    const val = e.target.value;
+    await api.saveConfig({ DEFAULT_HARDWARE_PROFILE: val });
+    const cfgEl = document.getElementById('cfg_DEFAULT_HARDWARE_PROFILE');
+    if (cfgEl) cfgEl.value = val;
+    showToast(`Perfil padrão alterado para: ${e.target.options[e.target.selectedIndex].text}`);
+  });
+
+  document.getElementById('btnPreviewBestRig').addEventListener('click', async () => {
+    const btn = document.getElementById('btnPreviewBestRig');
+    btn.disabled = true;
+    btn.textContent = '🔎 Buscando...';
+    try {
+      const sel = document.getElementById('quickProfileSelect');
+      const res = await api.previewBestOffer({ hardwareProfile: sel ? sel.value : 'auto', sizeGb: 18 });
+      if (!res.top || res.top.length === 0) {
+        showToast(`Nenhuma oferta no perfil "${res.profile}" dentro do seu teto de US$ ${res.maxDph.toFixed(2)}/h.`, 'error');
+      } else {
+        const b = res.top[0];
+        const cpuClean = String(b.cpu_name || '').replace(/Intel\(R\) Core\(TM\)\s*|AMD\s*|Processor/gi, '').trim();
+        showToast(
+          `Melhor agora [${res.profile}]: ${b.gpu_name} + ${cpuClean} (${b.cpuCores}t, ${b.cpuRamGb} GB) • ${b.geolocation} • US$ ${Number(b.effectiveDph).toFixed(3)}/h (${res.totalFound} opções)`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔎 Ver Melhor Máquina Agora';
+    }
   });
 
   // Servidor de empacotamento Oracle

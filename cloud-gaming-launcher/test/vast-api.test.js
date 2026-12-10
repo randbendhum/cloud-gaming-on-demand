@@ -6,11 +6,13 @@ const {
   calculateRequiredDiskGb,
   isBlockedGeolocation,
   getGeoLatencyBonus,
+  classifyGamingGpu,
   classifyGamingCpu,
   isDriverCompatible,
   calculateEffectiveDph,
   filterAndRankOffers,
 } = require('../src/main/vast-api');
+const { recommendProfileFromMetadata } = require('../src/main/game-profile-advisor');
 
 test('calculateRequiredDiskGb aplica formula size_gb * 1.4 + 25 com piso de 30 GB', () => {
   assert.equal(calculateRequiredDiskGb(0), 30);
@@ -283,4 +285,81 @@ test('classifyGamingCpu e Modo CPU Forte bloqueiam i7-7700 / risers PCIe x1 e pr
 
   const strongRanked = filterAndRankOffers(cpuOffers, { requiredDiskGb: 50, maxDph: 0.13, requireStrongCpu: true });
   assert.deepEqual(strongRanked.map((o) => o.id), [304]);
+});
+
+test('perfis inteligentes (cpu_focus, gpu_focus, economy) aceitam GTX/Quadro e priorizam CPU ou GPU conforme perfil', () => {
+  assert.equal(classifyGamingGpu('GTX 1660 S').family, 'gtx');
+  assert.equal(classifyGamingGpu('GTX 1080 Ti').family, 'gtx');
+  assert.equal(classifyGamingGpu('Quadro P4000').family, 'quadro');
+  assert.equal(isDriverCompatible('GTX 1660 S', '580.76.05'), true);
+
+  const common = {
+    geolocation: 'New York, US',
+    driver_version: '580.95.05',
+    storage_cost: 0.1,
+    disk_space: 120,
+    reliability2: 0.99,
+    inet_down: 1000,
+    inet_up: 500,
+    disk_bw: 2000,
+    inet_up_cost: 0.005,
+    inet_down_cost: 0,
+    direct_port_count: 20,
+    pcie_bw: 12,
+  };
+
+  const mixed = [
+    // #401: GTX 1660 Super + Ryzen 7 7700X (CPU monstro + placa barata!)
+    { ...common, id: 401, gpu_name: 'GTX 1660 S', cpu_name: 'AMD Ryzen 7 7700X 8-Core', cpu_cores_effective: 12, cpu_ghz: 4.5, cpu_ram: 32000, dph_base: 0.06, dph_total: 0.065 },
+    // #402: RTX 4070 + Ryzen 5 3600 (GPU forte + CPU media)
+    { ...common, id: 402, gpu_name: 'RTX 4070', cpu_name: 'AMD Ryzen 5 3600 6-Core', cpu_cores_effective: 12, cpu_ghz: 3.9, cpu_ram: 32000, dph_base: 0.11, dph_total: 0.115 },
+    // #403: Quadro P2000 + Core i5-12400 super barata ($0.04/h)
+    { ...common, id: 403, gpu_name: 'Quadro P2000', cpu_name: 'Intel(R) Core(TM) i5-12400', cpu_cores_effective: 6, cpu_ghz: 4.0, cpu_ram: 16000, dph_base: 0.038, dph_total: 0.042 },
+  ];
+
+  // cpu_focus: GTX 1660 S + Ryzen 7 7700X vence RTX 4070 + Ryzen 5 3600!
+  const cpuTop = filterAndRankOffers(mixed, { requiredDiskGb: 40, maxDph: 0.13, hardwareProfile: 'cpu_focus' });
+  assert.equal(cpuTop[0].id, 401);
+
+  // gpu_focus: somente RTX >= 45 (descarta GTX 1660 S e Quadro P2000!)
+  const gpuTop = filterAndRankOffers(mixed, { requiredDiskGb: 40, maxDph: 0.13, hardwareProfile: 'gpu_focus' });
+  assert.deepEqual(gpuTop.map((o) => o.id), [402]);
+
+  // economy: Quadro P2000 / GTX barata vence RTX cara
+  const ecoTop = filterAndRankOffers(mixed, { requiredDiskGb: 40, maxDph: 0.13, hardwareProfile: 'economy' });
+  assert.ok([403, 401].includes(ecoTop[0].id));
+});
+
+test('recommendProfileFromMetadata classifica requisitos oficiais da Steam automaticamente', () => {
+  // Victoria 3: Simulation/Strategy + GTX 1660 + 16 GB RAM -> cpu_focus
+  const vic3 = recommendProfileFromMetadata({
+    appId: '529340',
+    genres: ['Simulation', 'Strategy'],
+    recText: 'Memory: 16 GB RAM Graphics: Nvidia GeForce GTX 1660 (6GB)',
+  });
+  assert.equal(vic3.profile, 'cpu_focus');
+
+  // Songs of Syx: Strategy/Simulation + 512 MB OpenGL -> cpu_focus
+  const syx = recommendProfileFromMetadata({
+    appId: '1162750',
+    genres: ['Indie', 'Simulation', 'Strategy'],
+    recText: 'Memory: 512 MB RAM Graphics: 512MB with opengl 3.3 support',
+  });
+  assert.equal(syx.profile, 'cpu_focus');
+
+  // Cyberpunk 2077: RPG + RTX 2060 SUPER -> gpu_focus
+  const cp = recommendProfileFromMetadata({
+    appId: '1091500',
+    genres: ['RPG'],
+    recText: 'Memory: 16 GB RAM Graphics: GeForce RTX 2060 SUPER or Radeon RX 5700 XT',
+  });
+  assert.equal(cp.profile, 'gpu_focus');
+
+  // Jogo 2D leve (nao-simulacao): Terraria / Indie leve -> economy
+  const indie2d = recommendProfileFromMetadata({
+    appId: '105600',
+    genres: ['Action', 'Adventure', 'Indie'],
+    recText: 'Memory: 4 GB RAM Graphics: 256MB DirectX 9.0c',
+  });
+  assert.equal(indie2d.profile, 'economy');
 });

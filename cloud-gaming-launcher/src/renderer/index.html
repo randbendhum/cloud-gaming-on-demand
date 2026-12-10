@@ -43,12 +43,18 @@
             <option value="steam_native">Steam.exe Nativo</option>
           </select>
         </div>
-        <div class="quick-toggle">
-          <label for="quickCpuToggle">
-            <span>🔥 Modo CPU Forte</span>
-            <small>Só Ryzen 3000+ / Intel 10ª+</small>
-          </label>
-          <input type="checkbox" id="quickCpuToggle" />
+        <div class="quick-select-box">
+          <label for="quickProfileSelect">🧠 Perfil de Hardware</label>
+          <select id="quickProfileSelect">
+            <option value="auto">🤖 Auto (Requisitos Steam)</option>
+            <option value="cpu_focus">🧠 Foco CPU (GTX + RTX)</option>
+            <option value="balanced">⚖️ Equilibrado</option>
+            <option value="gpu_focus">🎨 Foco GPU (Só RTX)</option>
+            <option value="economy">💰 Econômico (GTX/Quadro)</option>
+          </select>
+          <button class="btn btn-ghost btn-xs" id="btnPreviewBestRig" type="button" title="Consulta a Vast.ai ao vivo sem gastar nada">
+            🔎 Ver Melhor Máquina Agora
+          </button>
         </div>
         <div class="quick-toggle">
           <label for="quickKvmToggle">
@@ -281,6 +287,17 @@ winget install MoonlightGameStreamingProject.Moonlight</pre>
             </div>
 
             <div class="field">
+              <label for="cfg_DEFAULT_HARDWARE_PROFILE">Perfil Padrão de Hardware (<code>DEFAULT_HARDWARE_PROFILE</code>)</label>
+              <select id="cfg_DEFAULT_HARDWARE_PROFILE">
+                <option value="auto">🤖 Automático (Lê os requisitos oficiais da Steam para cada jogo)</option>
+                <option value="cpu_focus">🧠 Foco CPU — Estratégia / Simulação (aceita GTX/Quadro + CPU forte)</option>
+                <option value="balanced">⚖️ Equilibrado — GPU + CPU balanceados</option>
+                <option value="gpu_focus">🎨 Foco GPU — AAA / 1440p (somente RTX forte)</option>
+                <option value="economy">💰 Econômico — Menor preço/hora nas Américas (GTX/Quadro/RTX)</option>
+              </select>
+            </div>
+
+            <div class="field">
               <label for="cfg_STREAM_ENGINE">Motor de Transmissão Padrão (<code>STREAM_ENGINE</code>)</label>
               <select id="cfg_STREAM_ENGINE">
                 <option value="steam_link">Steam Remote Play via Steam Link (Recomendado - UDP Valve SDR)</option>
@@ -353,7 +370,6 @@ winget install MoonlightGameStreamingProject.Moonlight</pre>
               <label><input type="checkbox" id="cfg_STREAM_FULLSCREEN" /> Abrir Moonlight em Tela Cheia</label>
               <label><input type="checkbox" id="cfg_BIG_PICTURE_MODE" /> Iniciar Steam em modo Big Picture</label>
               <label><input type="checkbox" id="cfg_REQUIRE_KVM_MODE" /> Exigir Modo VM KVM por padrão (Controle /dev/uinput)</label>
-              <label><input type="checkbox" id="cfg_REQUIRE_STRONG_CPU" /> 🔥 Modo CPU Forte (exige Ryzen 3000+/Intel 10ª+ Gen e ≥ 16 GB RAM — ideal para Victoria 3)</label>
             </div>
           </div>
 
