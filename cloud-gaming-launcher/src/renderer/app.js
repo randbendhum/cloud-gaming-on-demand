@@ -640,6 +640,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await refreshDiagnostics();
     await refreshCloudCatalog();
     await refreshLocalSteamGames();
+    await refreshPackerStatus();
     showToast('Catálogo e status atualizados.');
   });
   document.getElementById('btnRunDiag').addEventListener('click', refreshDiagnostics);

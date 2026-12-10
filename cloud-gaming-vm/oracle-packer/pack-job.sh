@@ -96,7 +96,7 @@ run_steamcmd_download() {
 
     /usr/games/steamcmd \
         +@sSteamCmdForcePlatformType "${target_os}" \
-        +force_install_dir "${WORK_DIR}" \
+        +force_install_dir "${WORK_DIR}/game" \
         +login "${STEAM_USER}" \
         +app_update "${APPID}" validate \
         +quit </dev/null > "${dl_log}" 2>&1 &
@@ -114,8 +114,13 @@ run_steamcmd_download() {
             local pct
             pct=$(echo "${prog_line}" | sed -n 's/.*progress:[[:space:]]*\([0-9]*\).*/\1/p')
             if [ -n "${pct}" ]; then
-                local mapped=$(( 10 + (pct * 55) / 100 ))
-                write_status "downloading" "${mapped}" "Baixando '${GAME_NAME}' (${target_os}) da Steam CDN: ${pct}%..." "" "${target_os}"
+                if echo "${prog_line}" | grep -qi "verifying"; then
+                    local mapped=$(( 58 + (pct * 8) / 100 ))
+                    write_status "downloading" "${mapped}" "Verificando integridade de '${GAME_NAME}' (${target_os}): ${pct}%..." "" "${target_os}"
+                elif echo "${prog_line}" | grep -qi "downloading\|staging\|committing"; then
+                    local mapped=$(( 10 + (pct * 48) / 100 ))
+                    write_status "downloading" "${mapped}" "Baixando '${GAME_NAME}' (${target_os}) da Steam CDN: ${pct}%..." "" "${target_os}"
+                fi
             fi
         fi
         sleep 2
@@ -154,19 +159,26 @@ if [ "${DL_RC}" -eq 44 ]; then
     fail_job "A conta '${STEAM_USER}' não possui licença (No subscription) para o AppID ${APPID}."
 fi
 
-MANIFEST="${WORK_DIR}/steamapps/appmanifest_${APPID}.acf"
-if [ ! -f "${MANIFEST}" ]; then
-    fail_job "Download encerrado (código ${DL_RC}), mas ${MANIFEST} não foi gerado pela Steam."
+MANIFEST_SRC="${WORK_DIR}/game/steamapps/appmanifest_${APPID}.acf"
+if [ ! -f "${MANIFEST_SRC}" ]; then
+    fail_job "Download encerrado (código ${DL_RC}), mas ${MANIFEST_SRC} não foi gerado pela Steam."
 fi
 
-# 2. Ler installdir e nome real do manifesto e gravar tag de plataforma + platform_override se Windows
-INSTALL_DIR=$(awk -F'"' '/"installdir"[[:space:]]+"/{print $4; exit}' "${MANIFEST}")
-REAL_NAME=$(awk -F'"' '/"name"[[:space:]]+"/{print $4; exit}' "${MANIFEST}")
+# 2. Ler installdir e nome real do manifesto e montar arvore steamapps/{appmanifest,common/<installdir>} via mv instantaneo (0 copia extra!)
+INSTALL_DIR=$(awk -F'"' '/"installdir"[[:space:]]+"/{print $4; exit}' "${MANIFEST_SRC}")
+REAL_NAME=$(awk -F'"' '/"name"[[:space:]]+"/{print $4; exit}' "${MANIFEST_SRC}")
 [ -n "${REAL_NAME}" ] && GAME_NAME="${REAL_NAME}"
 
-if [ -z "${INSTALL_DIR}" ] || [ ! -d "${WORK_DIR}/steamapps/common/${INSTALL_DIR}" ]; then
-    fail_job "Pasta do jogo não encontrada em ${WORK_DIR}/steamapps/common/${INSTALL_DIR}."
+if [ -z "${INSTALL_DIR}" ]; then
+    fail_job "Campo installdir ausente em ${MANIFEST_SRC}."
 fi
+
+STAGE_DIR="${WORK_DIR}/stage"
+mkdir -p "${STAGE_DIR}/common"
+mv "${MANIFEST_SRC}" "${STAGE_DIR}/appmanifest_${APPID}.acf"
+rm -rf "${WORK_DIR}/game/steamapps"
+mv "${WORK_DIR}/game" "${STAGE_DIR}/common/${INSTALL_DIR}"
+MANIFEST="${STAGE_DIR}/appmanifest_${APPID}.acf"
 
 PLATFORM_TAG="linux_native"
 if [ "${CHOSEN_PLATFORM}" = "windows" ]; then
@@ -207,7 +219,7 @@ with open(manifest_path, "w", encoding="utf-8") as f:
 PYEOF
 
 # Calcula tamanho descomprimido em GB
-UNPACKED_BYTES=$(du -sb "${WORK_DIR}/steamapps/common/${INSTALL_DIR}" | awk '{print $1}')
+UNPACKED_BYTES=$(du -sb "${STAGE_DIR}/common/${INSTALL_DIR}" | awk '{print $1}')
 SIZE_GB=$(python3 -c "print(round(${UNPACKED_BYTES:-0} / (1024**3), 2))")
 
 # 3. Streaming tar | zstd | rclone direto para o Google Drive (sem duplicar espaço em disco!)
@@ -216,7 +228,7 @@ write_status "uploading" 72 "Compactando (zstd) e enviando '${GAME_NAME}' (${SIZ
 REMOTE_TMP="${RCLONE_REMOTE}/games/${APPID}.tar.zst.tmp"
 REMOTE_FINAL="${RCLONE_REMOTE}/games/${APPID}.tar.zst"
 
-if ! tar -C "${WORK_DIR}/steamapps" -cf - "appmanifest_${APPID}.acf" "common/${INSTALL_DIR}" \
+if ! tar -C "${STAGE_DIR}" -cf - "appmanifest_${APPID}.acf" "common/${INSTALL_DIR}" \
     | zstd -3 -T0 \
     | rclone rcat --config "${RCLONE_CFG}" --drive-chunk-size 64M "${REMOTE_TMP}"; then
     fail_job "Falha ao compactar/enviar ${APPID}.tar.zst para o Google Drive."

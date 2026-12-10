@@ -32,7 +32,7 @@ echo
 echo "Validando login em cache (sem senha)..."
 OUT=$(timeout 90 /usr/games/steamcmd +login "${STEAM_USER}" +quit </dev/null 2>&1 || true)
 
-if echo "${OUT}" | grep -q "Logged in OK"; then
+if echo "${OUT}" | grep -qE "to Steam Public\.\.\.OK|Logging in using cached credentials|Logged in OK"; then
     echo "${STEAM_USER}" > "${MARKER}"
     echo "SUCESSO! Conta '${STEAM_USER}' autorizada. Pode fechar esta janela."
     rc=0

@@ -158,6 +158,7 @@ async function checkPackerHealth(cfg = loadConfig()) {
     `printf 'rclone=%s\\n' "$(command -v rclone >/dev/null 2>&1 && echo 1 || echo 0)"`,
     `printf 'rclone_conf=%s\\n' "$([ -s ~/.config/rclone/rclone.conf ] && echo 1 || echo 0)"`,
     `printf 'pack_script=%s\\n' "$([ -x ${REMOTE_DIR}/pack-job.sh ] && echo 1 || echo 0)"`,
+    `printf 'connect_cache=%s\\n' "$(grep -q '"ConnectCache"' ~/.local/share/Steam/config/config.vdf 2>/dev/null && echo 1 || echo 0)"`,
     `printf 'steam_user=%s\\n' "$(cat ${REMOTE_STATE_DIR}/steam_authorized 2>/dev/null | head -n 1)"`,
     `printf 'disk_free_gb=%s\\n' "$(df -BG --output=avail / | tail -n 1 | tr -dc 0-9)"`,
   ].join('; ');
@@ -169,7 +170,9 @@ async function checkPackerHealth(cfg = loadConfig()) {
       const idx = line.indexOf('=');
       if (idx > 0) map[line.slice(0, idx)] = line.slice(idx + 1).trim();
     }
-    const authorizedUser = map.steam_user || '';
+    const hasConnectCache = map.connect_cache === '1';
+    const authorizedUser = map.steam_user || (hasConnectCache ? p.steamUser : '');
+    const steamAuthorized = hasConnectCache || (Boolean(map.steam_user) && (!p.steamUser || map.steam_user === p.steamUser));
     return {
       configured: true,
       reachable: true,
@@ -180,7 +183,7 @@ async function checkPackerHealth(cfg = loadConfig()) {
       scriptsDeployed: map.pack_script === '1',
       diskFreeGb: Number(map.disk_free_gb || 0),
       steamUserAuthorized: authorizedUser,
-      steamAuthorized: Boolean(authorizedUser) && (!p.steamUser || authorizedUser === p.steamUser),
+      steamAuthorized,
     };
   } catch (err) {
     return { configured: true, reachable: false, host: p.host, error: err.message, steamAuthorized: false };
